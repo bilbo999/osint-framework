@@ -61,4 +61,5 @@ docker compose up --build                  # entorno completo (a partir de la Fa
 
 ## Estado
 - Fase 1 (arquitectura y contratos): completada.
-- Fase 2 (backend + modelos + PostgreSQL): completada. Siguiente: `docs/phases/phase-03.md`.
+- Fase 2 (backend + modelos + PostgreSQL): completada.
+- Fase 3 (collectors/plugins: ejecución, resiliencia, workers): completada (ver ADR-016). Siguiente: `docs/phases/phase-04a.md`.

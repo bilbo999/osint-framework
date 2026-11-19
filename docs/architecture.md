@@ -132,6 +132,57 @@ incluye `constraint_name`. (6) `reopen` devuelve a `COMPLETED` si hubo `collecto
 (7) SQLite (tests) activa `PRAGMA foreign_keys=ON` en `create_engine` para que los cascades se prueben.
 (8) La migración `0001` parte de autogenerate revisado a mano; `alembic check` limpio sobre SQLite.
 
+**ADR-016 — Detalles de ejecución de la Fase 3.** Precisiones/desviaciones sobre phase-03.md:
+(1) *Executor.* Además de lo descrito, el breaker se consulta antes de **cada** reintento (si se abrió
+mientras esperaba, se corta y gana el último error) y un `RateLimitedError.retry_after` mayor que
+`retry.backoff_max_seconds` no se espera: se devuelve `RATE_LIMITED` en el acto (una fuente que pide más
+paciencia de la que un hueco de collector puede gastar no debe frenar la investigación). Las excepciones
+no previstas (`RuntimeError`, errores de librerías) son `ERROR` **sin reintento** y solo conservan el
+nombre del tipo; los mensajes de `CollectorError` se sanean (`key=…`, `token=…` → `[REDACTED]`) y se
+acotan a 200 caracteres. Si el rate limiter falla (p. ej. Redis caído) el resultado es `ERROR`
+(fail-closed: no se toca la fuente sin limitar). `MissingApiKeyError` lanzado por un collector es
+`SKIPPED` y no cuenta como fallo del breaker; un target no soportado también es `SKIPPED`.
+(2) *Observabilidad.* El evento `collector_run` y las métricas los emite el **orquestador** tras persistir
+(así reflejan el estado final real). El campo `target` del log es el **id** del target (más `target_type`),
+no su valor: el valor puede ser un email o un nombre y SPECS.md §23 pide no guardar datos sensibles
+innecesarios. `httpx`/`httpcore` se silencian a WARNING porque sus INFO incluyen la URL completa (la query
+puede llevar credenciales). `/metrics` se expone en la Fase 8.
+(3) *Orquestador.* Pivots "en streaming" (un hijo se lanza en cuanto su padre termina, sin esperar a toda
+la oleada). Las escrituras (persistencia y creación de targets) se serializan con un `asyncio.Lock`
+por investigación: orden determinista, pocas conexiones y compatibilidad con SQLite de un solo
+conexión en tests. `max_findings_per_collector` se aplica aquí (los findings sobrantes se descartan con
+`collector_findings_truncated`). Si falla la persistencia de un collector, este pasa a `ERROR`
+(`persistence_failed`), se intenta guardar el `collector_run` sin findings y la investigación sigue.
+Timeout de investigación ⇒ nunca `COMPLETED` (como mucho `COMPLETED_WITH_WARNINGS`); cancelación ⇒
+`FAILED` y se propaga; una investigación cerrada durante la ejecución no se reabre. Dedupe de pivots por
+`(TargetType, valor.casefold())`; mapeo `FindingType → TargetType` en `PIVOT_TARGET_TYPES`. Se añadió
+un parámetro final opcional `clock` al constructor (tests deterministas) y la auditoría
+`investigation.run_started` / `investigation.run_finished` (`AuditRepository.latest_by_action`).
+(4) *Progreso.* `progress()` solo lee la BD (lo puede responder la API aunque el job corra en un worker):
+último `collector_run` por (collector, target) y, mientras la investigación está `QUEUED`/`RUNNING`,
+`PENDING` para los pares planificados (lista guardada en `run_started`) aún sin terminar. `RUNNING` no
+se puede distinguir de `PENDING` porque `FindingPersister` escribe el run al terminar; si la UI
+(Fase 9a) lo necesita habrá que persistir un run en curso.
+(5) *Cola y worker.* `ArqJobQueue` no fija `_job_id` (arq retiene el resultado y rechazaría relanzar la
+misma investigación); marcar `QUEUED` es responsabilidad de quien encola (Fase 8). `InlineJobQueue`
+espera a que termine. El cliente `httpx` compartido y el engine viven mientras viva el proceso worker y se
+cierran en `on_shutdown` (interpretación de "cerrar al terminar el job": evita reconstruir pools por job
+sin fugar conexiones). `max_tries = 1`: reintentar un job interrumpido duplicaría findings; el orquestador
+marca `FAILED` al cancelarse. `job_timeout = investigation_timeout_seconds + 60` para que el timeout
+interno actúe primero.
+(6) *HTTP y entorno.* `build_http_client(http, *, timeout_seconds, transport=None)` aplica el límite
+`http.max_response_bytes` (cabecera `Content-Length` y tamaño real) y sigue redirecciones; además de
+`raise_for_status_mapped` se ofrece `mapped_http_errors()` (timeouts → `CollectorTimeoutError`, otros
+`httpx.RequestError` → `TransientCollectorError`, sin conservar la URL). `load_environment()` completa
+`os.environ` con `.env` (las claves de API tienen nombres arbitrarios declarados por cada collector, no
+caben en `EnvSettings`); usa `python-dotenv`, ya instalado como dependencia de pydantic-settings.
+(7) *Pendiente de validar con servicios reales.* El script Lua del `RedisRateLimiter` y el worker arq
+se probaron contra `fakeredis[lua]` (efímero, no añadido al proyecto): `ArqJobQueue` → worker arq real →
+`RedisRateLimiter` → orquestador → SQLite terminó en `COMPLETED` con su finding. El simulador no soporta
+`INFO` ni la ida y vuelta `NOSCRIPT` por TCP (se esquivaron en esa prueba); no son defectos del código.
+El test de integración contra Redis real (`OSINT_TEST_REDIS_URL`) y `docker compose up -d redis && arq …`
+no se pudieron ejecutar porque Docker no estaba en marcha en la máquina de desarrollo.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

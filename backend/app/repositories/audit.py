@@ -37,3 +37,12 @@ class AuditRepository(BaseRepository):
             .limit(limit)
         )
         return [audit_to_domain(r) for r in result]
+
+    async def latest_by_action(self, investigation_id: UUID, action: str) -> AuditEvent | None:
+        row = await self._session.scalar(
+            sa.select(AuditRow)
+            .where(AuditRow.investigation_id == investigation_id, AuditRow.action == action)
+            .order_by(AuditRow.created_at.desc(), AuditRow.id.desc())
+            .limit(1)
+        )
+        return audit_to_domain(row) if row else None
