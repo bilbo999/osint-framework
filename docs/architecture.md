@@ -183,6 +183,28 @@ se probaron contra `fakeredis[lua]` (efímero, no añadido al proyecto): `ArqJob
 El test de integración contra Redis real (`OSINT_TEST_REDIS_URL`) y `docker compose up -d redis && arq …`
 no se pudieron ejecutar porque Docker no estaba en marcha en la máquina de desarrollo.
 
+### ADR-017 — Fase 4a: normalizadores y collectors de dominio (decisiones de implementación)
+(1) *Normalizadores.* Un paso solo se registra si cambia el valor; un valor ya canónico tiene `steps == []`.
+`normalize_phone` acepta `default_region` y exige número válido según `phonenumbers` (los rangos ficticios
+`+1 555 01xx` **no** lo son: los tests de teléfono usan números válidos o `is_possible_number`).
+`registrable_domain` usa `tldextract` con `suffix_list_urls=()` y `cache_dir=None` (snapshot incluido, sin red
+ni escritura en disco); se añadió `public_suffix()`.
+(2) *Dependencias.* `CollectorDependencies.dns_resolver/tls_fetcher` son opcionales; si faltan, los collectors
+usan `DnspythonResolver()` / `SocketTlsFetcher()`. `DefaultDependencyFactory.create` construye un único
+resolver compartido con los `nameservers` y el `timeout_seconds` de `dns_records` (no hay resolver por collector).
+(3) *TLS.* `NoCertificateError` (permanente) significa «el host no sirve TLS»: el collector devuelve `[]` en vez
+de error. No se valida la cadena de confianza; `metadata` registra `expired`, `hostname_mismatch` y
+`self_signed` (lo que habría fallado). `value` del finding `certificate` = serial en hex minúscula de longitud
+par (`canonical_serial`), igual en TLS y crt.sh para que ambos converjan en la misma entidad. `sans` de TLS
+conserva los comodines tal como los presenta el certificado; los de crt.sh están normalizados (sin `*.`).
+(4) *DNS.* `mail_security` emite también `spf_policy` con `present=false` cuando no hay SPF (simétrico a
+DMARC `policy="absent"`). CNAME → `subdomain` si cuelga del dominio objetivo, `domain` si no.
+(5) *RDAP.* Se consulta el dominio registrable (los registros no responden por subdominios). El bootstrap IANA
+se cachea por proceso (`clear_bootstrap_cache()` para tests). Solo se emite `organization` del registrante si
+no está redactado y tiene `org`; nunca nombres de persona (minimización, SPECS.md §33).
+(6) *crt.sh.* Consulta `q=%.dominio`; se descartan nombres fuera del dominio objetivo, el propio apex como
+subdominio y entradas sin `id` entero. `max_results` se aplica sobre las entradas ordenadas por `id`.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

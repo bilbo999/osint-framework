@@ -1,0 +1,13 @@
+{
+  "objectClassName": "domain",
+  "ldhName": "EXAMPLE.ORG",
+  "status": ["active"],
+  "events": [{"eventAction": "registration", "eventDate": "2001-01-01T00:00:00Z"}],
+  "nameservers": [],
+  "entities": [
+    {
+      "roles": ["registrant"],
+      "vcardArray": ["vcard", [["fn", {}, "text", "Alex Example"], ["org", {}, "text", "Example Org Ltd"]]]
+    }
+  ]
+}

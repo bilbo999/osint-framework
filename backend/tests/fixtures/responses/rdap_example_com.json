@@ -1,0 +1,26 @@
+{
+  "objectClassName": "domain",
+  "ldhName": "EXAMPLE.COM",
+  "status": ["client transfer prohibited", "active"],
+  "events": [
+    {"eventAction": "registration", "eventDate": "1995-08-14T04:00:00Z"},
+    {"eventAction": "expiration", "eventDate": "2027-08-13T04:00:00Z"},
+    {"eventAction": "last changed", "eventDate": "2025-08-14T07:01:44Z"}
+  ],
+  "nameservers": [
+    {"objectClassName": "nameserver", "ldhName": "NS1.EXAMPLE.NET"},
+    {"objectClassName": "nameserver", "ldhName": "ns2.example.net"}
+  ],
+  "entities": [
+    {
+      "objectClassName": "entity",
+      "roles": ["registrar"],
+      "vcardArray": ["vcard", [["version", {}, "text", "4.0"], ["fn", {}, "text", "Example Registrar, Inc."]]]
+    },
+    {
+      "objectClassName": "entity",
+      "roles": ["registrant"],
+      "remarks": [{"title": "REDACTED FOR PRIVACY", "description": ["Data redacted"]}]
+    }
+  ]
+}

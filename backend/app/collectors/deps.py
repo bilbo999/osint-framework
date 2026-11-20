@@ -19,7 +19,9 @@ from dotenv import dotenv_values
 from pydantic import SecretStr
 
 from app.collectors.base import Collector, CollectorDependencies
+from app.collectors.dns import DnspythonResolver, DnsResolver
 from app.collectors.http import build_http_client
+from app.collectors.tls import SocketTlsFetcher, TlsFetcher
 from app.core.config import AppConfig
 from app.core.settings import REPO_ROOT
 
@@ -51,8 +53,12 @@ class DefaultDependencyFactory:
         env: Mapping[str, str] | None = None,
         synthetic: bool = False,
         clock: Callable[[], datetime] = _utc_now,
+        dns_resolver: DnsResolver | None = None,
+        tls_fetcher: TlsFetcher | None = None,
     ) -> None:
         self._client = http_client
+        self._dns_resolver = dns_resolver or DnspythonResolver()
+        self._tls_fetcher = tls_fetcher or SocketTlsFetcher()
         self._env = env if env is not None else load_environment()
         self._synthetic = synthetic
         self._clock = clock
@@ -75,7 +81,17 @@ class DefaultDependencyFactory:
         client = build_http_client(
             config.settings.http, timeout_seconds=max(timeouts), transport=transport
         )
-        return cls(client, env=env, synthetic=synthetic)
+        dns_config = config.collectors.resolve("dns_records")
+        raw_servers = dns_config.options.get("nameservers")
+        nameservers = (
+            [s for s in raw_servers if isinstance(s, str)] if isinstance(raw_servers, list) else []
+        )
+        return cls(
+            client,
+            env=env,
+            synthetic=synthetic,
+            dns_resolver=DnspythonResolver(nameservers, timeout=dns_config.timeout_seconds),
+        )
 
     @property
     def http_client(self) -> httpx.AsyncClient:
@@ -87,6 +103,8 @@ class DefaultDependencyFactory:
             api_key=self._api_key(collector_cls),
             clock=self._clock,
             synthetic=self._synthetic,
+            dns_resolver=self._dns_resolver,
+            tls_fetcher=self._tls_fetcher,
         )
 
     def _api_key(self, collector_cls: type[Collector]) -> SecretStr | None:

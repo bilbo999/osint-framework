@@ -1,0 +1,29 @@
+[
+  {
+    "id": 1001,
+    "issuer_name": "C=XX, O=Example Test CA, CN=Example Test CA",
+    "common_name": "example.com",
+    "name_value": "example.com\nwww.example.com",
+    "not_before": "2025-12-01T00:00:00",
+    "not_after": "2026-03-01T23:59:59",
+    "serial_number": "0a1b2c3d4e5f"
+  },
+  {
+    "id": 1002,
+    "issuer_name": "C=XX, O=Example Test CA, CN=Example Test CA",
+    "common_name": "*.example.com",
+    "name_value": "*.example.com\nWWW.example.com\nmail.example.com\nuser@example.com",
+    "not_before": "2025-06-01T00:00:00",
+    "not_after": "2025-09-01T23:59:59",
+    "serial_number": "f0e1d2c3b4a5968778"
+  },
+  {
+    "id": 1003,
+    "issuer_name": "C=XX, O=Example Test CA, CN=Example Test CA",
+    "common_name": "other.example.net",
+    "name_value": "other.example.net\nnotexample.com\napi.example.com.evil.example.net",
+    "not_before": "2025-12-01T00:00:00",
+    "not_after": "2026-03-01T23:59:59",
+    "serial_number": "0a1b2c3d4e5f"
+  }
+]

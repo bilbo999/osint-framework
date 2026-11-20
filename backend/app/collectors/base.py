@@ -23,7 +23,9 @@ from typing import Annotated, ClassVar
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, StringConstraints
 
+from app.collectors.dns import DnsResolver
 from app.collectors.errors import CollectorContractError
+from app.collectors.tls import TlsFetcher
 from app.core.config import CollectorConfig
 from app.domain.enums import COLLECTOR_PROVENANCE, FindingType, ProvenanceKind, TargetType
 from app.domain.evidence import Evidence, EvidenceKind
@@ -73,6 +75,8 @@ class CollectorDependencies:
     api_key: SecretStr | None = None
     clock: Callable[[], datetime] = field(default=_utc_now)
     synthetic: bool = False
+    dns_resolver: DnsResolver | None = None
+    tls_fetcher: TlsFetcher | None = None
 
 
 class Collector(ABC):

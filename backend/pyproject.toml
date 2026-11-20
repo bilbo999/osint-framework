@@ -98,6 +98,9 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
+# `timeout` is part of the TlsFetcher protocol signature (phase 4a).
+"app/collectors/tls.py" = ["ASYNC109"]
+"tests/fixtures/fake_tls.py" = ["ASYNC109"]
 
 [tool.mypy]
 python_version = "3.12"

@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "services": [
+    [["com", "net"], ["https://rdap.example.net/rdap/"]],
+    [["org"], ["https://rdap.example.org/"]]
+  ]
+}
