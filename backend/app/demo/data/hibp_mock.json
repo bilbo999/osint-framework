@@ -1,0 +1,20 @@
+{
+  "alex.example@example.org": [
+    {
+      "name": "ExampleForum",
+      "title": "Example Forum",
+      "domain": "forum.example.com",
+      "breach_date": "2016-05-18",
+      "data_classes": ["Email addresses", "Usernames"],
+      "is_verified": true
+    },
+    {
+      "name": "SampleShop",
+      "title": "Sample Shop",
+      "domain": "shop.example.net",
+      "breach_date": "2024-11-02",
+      "data_classes": ["Email addresses", "Phone numbers", "Physical addresses"],
+      "is_verified": false
+    }
+  ]
+}

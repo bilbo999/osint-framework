@@ -48,7 +48,17 @@ def test_missing_metadata_detected() -> None:
         Incomplete.metadata()
 
 
-def test_api_key_flags_must_agree() -> None:
+def test_optional_api_key_is_allowed() -> None:
+    class OptionalKey(EchoCollector):
+        name: ClassVar[str] = "optional_key"
+        api_key_env: ClassVar[str | None] = "OSINT_OPTIONAL_TOKEN"
+
+    meta = OptionalKey.metadata()
+    assert meta.requires_api_key is False
+    assert meta.api_key_env == "OSINT_OPTIONAL_TOKEN"
+
+
+def test_required_key_needs_a_variable_name() -> None:
     class KeyMismatch(EchoCollector):
         name: ClassVar[str] = "key_mismatch"
         requires_api_key: ClassVar[bool] = True

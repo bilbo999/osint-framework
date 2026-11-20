@@ -205,6 +205,33 @@ no está redactado y tiene `org`; nunca nombres de persona (minimización, SPECS
 (6) *crt.sh.* Consulta `q=%.dominio`; se descartan nombres fuera del dominio objetivo, el propio apex como
 subdominio y entradas sin `id` entero. `max_results` se aplica sobre las entradas ordenadas por `id`.
 
+### ADR-018 — Fase 4b: collectors de IP, email, username, URL, teléfono y semillas (decisiones)
+(1) *Claves opcionales.* `Collector.metadata()` ya no exige `requires_api_key == (api_key_env is not None)`:
+`api_key_env` con `requires_api_key=False` es una clave **opcional** (GitHub: sube la cuota). Sigue siendo
+error `requires_api_key=True` sin `api_key_env`. El executor solo salta (SKIPPED) los que la requieren.
+(2) *HIBP.* `HttpHibpClient` siempre pide `truncateResponse=false` (hacen falta fecha y clases de datos);
+la opción `truncate_response` de `collectors.yaml` se sustituye por `old_breach_years: 5` (umbral de
+`metadata.older_than_5_years`, no un literal en código). La clave solo viaja en la cabecera `hibp-api-key`;
+ni el email ni la URL se guardan en evidencia (`source_url=None`, `request_summary` genérico).
+Sin cliente inyectado ni clave, el collector lanza `MissingApiKeyError`.
+(3) *GeoIP.* `maxminddb` NO es dependencia del proyecto (import perezoso, `PermanentCollectorError` si falta
+o no existe el `.mmdb`); la licencia de GeoLite2 es aparte. `MockGeoIpReader` y `MockHibpClient` leen
+`app/demo/data/*.json` (sintéticos).
+(4) *Minimización.* GitHub/GitLab/Gravatar guardan en `metadata` **y en la evidencia** solo los campos
+permitidos (`login`, `profile_url`, `created_at`, contadores, `state`); `name/company/location/blog`
+solo con `options.include_profile_fields: true`. GitHub 403 con `x-ratelimit-remaining: 0` ⇒ `RateLimitedError`.
+(5) *URL.* `url_analysis` emite además un finding `url` (DERIVED) que lleva los `NormalizationStep` de la URL
+(`remove_default_port`…); dominio/subdominio/TLD cuelgan de él por `derived_from`. `url` se añade a sus
+`data_types` (desviación respecto a la tabla de la fase). `http_technologies` sigue las redirecciones a mano
+(máx. 3, solo http/https); el hook del cliente compartido ya limita el tamaño total y solo se leen 64 KiB.
+(6) *Teléfono.* `normalize_phone(..., require_valid=False)` acepta números *posibles*: los rangos ficticios
+`+1 555 01xx` no son «válidos» para libphonenumber, pero la fase exige E.164 y región para ellos. `phone_basics`
+emite `phone` si es posible (con `metadata.valid` real) y solo `phone_metadata(valid=false)` si no lo es.
+(7) *Semillas.* `seed_pivot` emite DERIVED con evidencia `computed` y `metadata.origin="user_seed"`; el
+`PERSON_NAME` solo para targets `person`. Fase 7 debe excluir `origin="user_seed"` del Exposure.
+(8) *reverse_dns / email_basics.* El `domain` derivado (registrable del PTR, dominio del email) es DERIVED
+con `derived_from`, no OBSERVED, para respetar la regla 3 de CLAUDE.md.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

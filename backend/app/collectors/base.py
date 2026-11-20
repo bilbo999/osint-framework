@@ -117,9 +117,11 @@ class Collector(ABC):
         missing = [attr for attr in required if not hasattr(cls, attr)]
         if missing:
             raise CollectorContractError(f"{cls.__qualname__} is missing metadata: {missing}")
-        if cls.requires_api_key != (cls.api_key_env is not None):
+        if cls.requires_api_key and cls.api_key_env is None:
+            # api_key_env without requires_api_key is an OPTIONAL key (e.g. a GitHub token
+            # that only raises the quota); the reverse cannot work.
             raise CollectorContractError(
-                f"{cls.__qualname__}: requires_api_key and api_key_env must be set together"
+                f"{cls.__qualname__}: requires_api_key needs api_key_env to name the variable"
             )
         try:
             return CollectorMetadata(

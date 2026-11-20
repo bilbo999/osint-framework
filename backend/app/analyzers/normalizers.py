@@ -153,15 +153,26 @@ def normalize_username(raw: str) -> NormalizedValue:
     return chain.result()
 
 
-def normalize_phone(raw: str, default_region: str | None = None) -> NormalizedValue:
-    """E.164 form. Numbers without "+" need `default_region` (ISO 3166-1 alpha-2)."""
+def normalize_phone(
+    raw: str, default_region: str | None = None, *, require_valid: bool = True
+) -> NormalizedValue:
+    """E.164 form. Numbers without "+" need `default_region` (ISO 3166-1 alpha-2).
+
+    With `require_valid=False`, numbers that are merely *possible* (plausible length) are
+    accepted too: reserved fictional ranges such as +1 555 01xx are not "valid" numbers.
+    """
     chain = _Chain(raw)
     chain.apply("strip", chain.value.strip())
     try:
         number = phonenumbers.parse(chain.value, default_region)
     except phonenumbers.NumberParseException as exc:
         raise ValueError(f"cannot parse phone number: {raw!r}") from exc
-    if not phonenumbers.is_valid_number(number):
+    acceptable = (
+        phonenumbers.is_valid_number(number)
+        if require_valid
+        else phonenumbers.is_possible_number(number)
+    )
+    if not acceptable:
         raise ValueError(f"invalid phone number: {raw!r}")
     chain.apply("e164", phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.E164))
     return chain.result()

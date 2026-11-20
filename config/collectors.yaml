@@ -81,7 +81,7 @@ collectors:
   hibp_breaches:                      # requires OSINT_HIBP_API_KEY; mock used in demo/tests
     rate_limit: { requests: 10, per_seconds: 60 }
     options:
-      truncate_response: true
+      old_breach_years: 5             # breaches older than this get older_than_5_years=true
   # Username presence: one collector per provider with a documented public API.
   username_github:                    # optional OSINT_GITHUB_TOKEN raises the quota
     rate_limit: { requests: 60, per_seconds: 3600 }
