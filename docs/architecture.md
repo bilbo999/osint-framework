@@ -267,11 +267,23 @@ formato de fechas) **de al menos dos fuentes**; ambos se guardan. El país solo 
 nuevas con `server_default` en `entities` (`finding_ids`, `sources`, `is_synthetic`, `corroborated_by`) y
 `relationships` (`evidence`, `created_by`, `metadata`); `finding_ids` de la relación = ids de su evidencia. Una
 `POSSIBLY_SAME_AS` que deja de producirse (umbral más estricto) se **retira** y encola `delete_relationship`; las
-relaciones declaradas nunca se retiran. La migración se probó sobre SQLite (`upgrade`, `check`, `downgrade`);
-**no** contra PostgreSQL real (sin Docker en la máquina de desarrollo): ejecutar `-m integration` con `OSINT_TEST_DATABASE_URL`.
+relaciones declaradas nunca se retiran. La migración se probó sobre SQLite y sobre PostgreSQL 17 real (`upgrade`,
+`check`, `downgrade`, ver (9)). Los `server_default` de las columnas nuevas se declaran también en los modelos para que `alembic check`
+(`compare_server_default=True`) quede limpio; en PostgreSQL el autogenerado `DEFAULT 0` de un booleano no sería válido, por eso se usa `sa.false()`.
 (8) *Orquestador.* Recibe `correlation: CorrelationRunner | None` (último parámetro, opcional) y la ejecuta una
 vez tras persistir todos los findings si hubo algún collector con éxito y findings. Es best-effort: un fallo se
 registra (`correlation_failed`) y no cambia el estado de la investigación. El worker la cablea con `CorrelationService`.
+(9) *Verificación con Docker (2026-11-21).* Con contenedores desechables `postgres:17-alpine` y `redis:7-alpine`
+(puertos 55432/56379, contraseña temporal solo en el comando, sin tocar `.env` ni el `docker-compose.yml`; ya
+eliminados): `pytest -m integration` pasa entero (7 tests: migraciones `0001`→`0002` ida y vuelta con `alembic check`
+sin deriva en PostgreSQL, JSONB, `RedisRateLimiter` contra Redis real); nuevo
+`tests/integration/test_postgres_correlation.py` ejecuta `CorrelationService` dos veces sobre PostgreSQL (JSONB,
+defaults, aristas únicas, consulta `metadata->'match_score' ? 'features'`) y comprueba la idempotencia. Además se
+ejecutó `arq app.workers.settings.WorkerSettings` real: `ArqJobQueue` → worker → `RedisRateLimiter` (script Lua) →
+orquestador → `seed_pivot` → PostgreSQL → correlación terminó `completed` (4 entidades, 6 relaciones: 3 declaradas
+DERIVED por el collector y 3 `POSSIBLY_SAME_AS` CORRELATED, 10 eventos de outbox). Con ello queda cerrado el punto
+pendiente (7) de ADR-016 (el script Lua y el worker arq contra Redis real). Esa ejecución confirma la desviación (4): los
+hints de `seed_pivot` son DERIVED y no deben salir como OBSERVED.
 
 ## Anexo A — Detalles de referencia
 
