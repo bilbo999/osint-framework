@@ -64,4 +64,5 @@ docker compose up --build                  # entorno completo (a partir de la Fa
 - Fase 2 (backend + modelos + PostgreSQL): completada.
 - Fase 3 (collectors/plugins: ejecución, resiliencia, workers): completada (ver ADR-016).
 - Fase 4a (normalizadores + collectors de dominio): completada (ver ADR-017).
-- Fase 4b (collectors de IP, email, username, URL, teléfono y semillas): completada (ver ADR-018). Siguiente: `docs/phases/phase-05.md`.
+- Fase 4b (collectors de IP, email, username, URL, teléfono y semillas): completada (ver ADR-018). 
+- Fase 5 (entity resolution + motor de correlación): completada (ver ADR-019). Siguiente: `docs/phases/phase-06.md`.

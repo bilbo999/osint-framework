@@ -45,6 +45,15 @@ class FindingRepository(BaseRepository):
         result = await self._session.scalars(stmt)
         return [finding_to_domain(r) for r in result]
 
+    async def list_all(self, investigation_id: UUID) -> list[Finding]:
+        """Every finding of the investigation, oldest first (no paging)."""
+        result = await self._session.scalars(
+            sa.select(FindingRow)
+            .where(FindingRow.investigation_id == investigation_id)
+            .order_by(FindingRow.timestamp, FindingRow.id)
+        )
+        return [finding_to_domain(r) for r in result]
+
     async def count_by_investigation(self, investigation_id: UUID) -> int:
         result = await self._session.scalar(
             sa.select(sa.func.count())

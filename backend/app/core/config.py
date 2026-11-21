@@ -98,6 +98,24 @@ class EvidenceSection(_Strict):
     store_raw_content: bool
 
 
+class FunctionalAttribute(_Strict):
+    """An attribute that can only have one true value per subject (registrar, country, ...).
+
+    Two sources reporting different values for it produce a conflict (Phase 5).
+    `value_from` lists the metadata keys tried in order; if none is present the finding's
+    `normalized_value` is compared. `compare_within` is a metadata key whose value must be equal
+    for two findings to be comparable (a registration country is not a physical location).
+    `scope` says whose attribute it is: the entity the finding hangs from ("subject": the
+    relation_hint subject, or the owner of an attribute finding) or the finding's own entity.
+    """
+
+    name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+    finding_type: FindingType
+    value_from: list[str] = Field(default_factory=list)
+    compare_within: str | None = None
+    scope: Literal["subject", "self"] = "subject"
+
+
 class EntityResolutionSection(_Strict):
     auto_merge_entity_types: list[EntityType]
     never_auto_merge_entity_types: list[EntityType]
@@ -106,6 +124,9 @@ class EntityResolutionSection(_Strict):
     link_threshold: Unit
     review_threshold: Unit
     max_candidates_per_entity: PositiveInt
+    source_diversity_saturation: PositiveInt = 3
+    generic_email_providers: list[str] = Field(default_factory=list)
+    functional_attributes: list[FunctionalAttribute] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self) -> Self:

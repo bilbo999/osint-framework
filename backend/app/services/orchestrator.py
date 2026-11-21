@@ -10,7 +10,8 @@
 * Final status: all SUCCESS -> COMPLETED; some SUCCESS -> COMPLETED_WITH_WARNINGS;
   none -> FAILED (see `compute_final_status`).
 
-Correlation and scoring (Phases 5 and 7) hook in after the final status is computed.
+Correlation (Phase 5) runs once the collectors are done and their findings are stored; a failing
+correlation is logged and never changes the investigation status. Scoring (Phase 7) hooks in after.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from app.domain.enums import CollectorRunStatus, FindingType, InvestigationStatu
 from app.domain.finding import Finding
 from app.domain.records import AuditEvent
 from app.domain.target import Target
+from app.services.correlation import CorrelationRunner
 from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.services.persistence import FindingPersister
 
@@ -121,6 +123,7 @@ class InvestigationOrchestrator:
         deps_factory: DependencyFactory,
         config: AppConfig,
         clock: Callable[[], datetime] = _utc_now,
+        correlation: CorrelationRunner | None = None,
     ) -> None:
         self._registry = registry
         self._executor = executor
@@ -129,6 +132,7 @@ class InvestigationOrchestrator:
         self._deps_factory = deps_factory
         self._config = config
         self._clock = clock
+        self._correlation = correlation
 
     # ------------------------------------------------------------------------------- run
     async def run(
@@ -176,6 +180,7 @@ class InvestigationOrchestrator:
                     log.warning(
                         "investigation_timeout", seconds=execution.investigation_timeout_seconds
                     )
+                await self._correlate(state)
             except asyncio.CancelledError:
                 await asyncio.shield(self._finish(state, InvestigationStatus.FAILED))
                 raise
@@ -189,6 +194,20 @@ class InvestigationOrchestrator:
             status = compute_final_status(state.outcomes, interrupted=interrupted)
             await self._finish(state, status)
             return status
+
+    async def _correlate(self, state: _RunState) -> None:
+        """Entity resolution + correlation over everything stored so far. Best effort: the
+        findings are already safe in the database, so a failure here only costs the analysis."""
+        if self._correlation is None or not any(
+            o.status is CollectorRunStatus.SUCCESS and o.findings for o in state.outcomes
+        ):
+            return
+        try:
+            await self._correlation.run(state.investigation_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.error("correlation_failed", error=type(exc).__name__, detail=str(exc))
 
     def _schedule(self, state: _RunState, target: Target) -> None:
         group = state.task_group

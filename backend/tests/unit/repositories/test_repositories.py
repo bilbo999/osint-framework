@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db.uow import UnitOfWork
 from app.domain import FindingType, ProvenanceKind, RelationType
+from app.domain.entity import Conflict, RelationshipEvidence
 from app.domain.enums import EntityType
 from app.domain.records import Entity, Investigation, OutboxEvent, Relationship, Report, Score
 from tests.conftest import FIXED_NOW
@@ -198,3 +199,123 @@ async def test_investigation_list_is_newest_first(uow_factory: Callable[[], Unit
         await uow.investigations.add(new)
         listed = await uow.investigations.list_all()
         assert [i.name for i in listed] == ["new", "old"]
+
+
+async def test_entity_relationship_update_list_all_delete_and_conflicts(
+    uow_factory: Callable[[], UnitOfWork],
+) -> None:
+    async with uow_factory() as uow:
+        inv = await _seed(uow)
+        first, second = uuid4(), uuid4()
+        domain = Entity(
+            investigation_id=inv.id,
+            type=EntityType.DOMAIN,
+            normalized_value="example.com",
+            finding_ids=[first],
+            sources=["dns"],
+            created_at=FIXED_NOW,
+            updated_at=FIXED_NOW,
+        )
+        ip = Entity(
+            investigation_id=inv.id,
+            type=EntityType.IP_ADDRESS,
+            normalized_value="192.0.2.1",
+            created_at=FIXED_NOW,
+            updated_at=FIXED_NOW,
+        )
+        await uow.entities.add(domain)
+        await uow.entities.add(ip)
+
+        # update replaces the row but keeps created_at and the id
+        later = FIXED_NOW + timedelta(minutes=5)
+        changed = domain.model_copy(
+            update={
+                "finding_ids": [first, second],
+                "sources": ["crtsh", "dns"],
+                "corroborated_by": {str(first): [second]},
+                "updated_at": later,
+            }
+        )
+        await uow.entities.update(changed)
+        [stored_domain, stored_ip] = await uow.entities.list_all(inv.id)  # no paging limit
+        assert {stored_domain.id, stored_ip.id} == {domain.id, ip.id}
+        got = await uow.entities.get(domain.id)
+        assert got == changed
+        assert got is not None
+        assert got.created_at == FIXED_NOW
+
+        evidence = RelationshipEvidence(finding_id=first, role="hint", weight=0.9)
+        rel = Relationship(
+            investigation_id=inv.id,
+            source_entity_id=domain.id,
+            target_entity_id=ip.id,
+            type=RelationType.RESOLVES_TO,
+            confidence=0.9,
+            provenance_kind=ProvenanceKind.OBSERVED,
+            finding_ids=[first],
+            evidence=[evidence],
+            created_by="collector:dns_records",
+            metadata={"sources": ["dns"]},
+            created_at=FIXED_NOW,
+        )
+        await uow.relationships.add(rel)
+        raised = rel.model_copy(update={"confidence": 0.95})
+        await uow.relationships.update(raised)
+        assert await uow.relationships.list_all(inv.id) == [raised]
+        await uow.relationships.delete(rel.id)
+        assert await uow.relationships.list_all(inv.id) == []
+
+        conflict = Conflict(
+            id=uuid4(),
+            investigation_id=inv.id,
+            entity_id=domain.id,
+            attribute="registrar",
+            values={"X": [first], "Y": [second]},
+        )
+        await uow.conflicts.add(conflict, now=FIXED_NOW)
+        assert await uow.conflicts.list_by_investigation(inv.id) == [conflict]
+        widened = conflict.model_copy(
+            update={"values": {"X": [first], "Y": [second], "Z": [uuid4()]}}
+        )
+        await uow.conflicts.update_values(widened, now=later)
+        assert await uow.conflicts.list_by_investigation(inv.id) == [widened]
+        await uow.conflicts.delete(conflict.id)
+        assert await uow.conflicts.list_by_investigation(inv.id) == []
+        await uow.commit()
+
+
+async def test_conflicts_are_unique_per_entity_attribute_and_cascade_with_the_entity(
+    uow_factory: Callable[[], UnitOfWork],
+) -> None:
+    async with uow_factory() as uow:
+        inv = await _seed(uow)
+        entity = Entity(
+            investigation_id=inv.id,
+            type=EntityType.DOMAIN,
+            normalized_value="example.com",
+            created_at=FIXED_NOW,
+            updated_at=FIXED_NOW,
+        )
+        await uow.entities.add(entity)
+        values = {"X": [uuid4()], "Y": [uuid4()]}
+        await uow.conflicts.add(
+            Conflict(
+                id=uuid4(),
+                investigation_id=inv.id,
+                entity_id=entity.id,
+                attribute="r",
+                values=values,
+            ),
+            now=FIXED_NOW,
+        )
+        with pytest.raises(IntegrityError):
+            await uow.conflicts.add(
+                Conflict(
+                    id=uuid4(),
+                    investigation_id=inv.id,
+                    entity_id=entity.id,
+                    attribute="r",
+                    values=values,
+                ),
+                now=FIXED_NOW,
+            )

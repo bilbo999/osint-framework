@@ -112,3 +112,21 @@ def test_collector_resolve_merges_defaults(app_config: AppConfig) -> None:
     assert crtsh.retry.backoff_max_seconds == collectors.defaults.retry.backoff_max_seconds
     assert collectors.resolve("unknown") == collectors.defaults
     assert collectors.resolve("geoip_maxmind").enabled is False
+
+
+def test_entity_resolution_new_keys_are_loaded_from_yaml(app_config: AppConfig) -> None:
+    er = app_config.settings.entity_resolution
+    assert er.source_diversity_saturation == 3
+    assert "gmail.com" in er.generic_email_providers
+    names = {a.name for a in er.functional_attributes}
+    assert {"registrar", "country", "asn", "certificate_not_after"} <= names
+    not_after = next(a for a in er.functional_attributes if a.name == "certificate_not_after")
+    assert not_after.scope == "self"
+    assert not_after.value_from == ["not_after"]
+
+
+def test_functional_attribute_rejects_unknown_finding_type() -> None:
+    data = _yaml("settings.yaml")
+    data["entity_resolution"]["functional_attributes"] = [{"name": "x", "finding_type": "nope"}]
+    with pytest.raises(ValidationError):
+        SettingsConfig.model_validate(data)

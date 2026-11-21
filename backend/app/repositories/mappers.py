@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from app.domain.entity import Conflict, RelationshipEvidence
 from app.domain.evidence import Evidence
 from app.domain.finding import Finding, NormalizationStep, RelationHint
 from app.domain.records import (
@@ -27,6 +28,7 @@ from app.domain.target import Target, TargetSeeds
 from app.models import (
     AuditRow,
     CollectorRunRow,
+    ConflictRow,
     EntityRow,
     EvidenceRow,
     FindingRow,
@@ -242,6 +244,10 @@ def entity_to_row(entity: Entity) -> EntityRow:
         display_name=entity.display_name,
         confidence=entity.confidence,
         attributes=dict(entity.attributes),
+        finding_ids=[str(u) for u in entity.finding_ids],
+        sources=sorted(entity.sources),
+        is_synthetic=entity.is_synthetic,
+        corroborated_by={k: [str(u) for u in v] for k, v in entity.corroborated_by.items()},
         created_at=entity.created_at,
         updated_at=entity.updated_at,
     )
@@ -256,6 +262,10 @@ def entity_to_domain(row: EntityRow) -> Entity:
         display_name=row.display_name,
         confidence=row.confidence,
         attributes=row.attributes,
+        finding_ids=[UUID(u) for u in row.finding_ids],
+        sources=list(row.sources),
+        is_synthetic=row.is_synthetic,
+        corroborated_by={k: [UUID(u) for u in v] for k, v in row.corroborated_by.items()},
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -271,6 +281,9 @@ def relationship_to_row(rel: Relationship) -> RelationshipRow:
         confidence=rel.confidence,
         provenance_kind=rel.provenance_kind,
         finding_ids=[str(u) for u in rel.finding_ids],
+        evidence=[e.model_dump(mode="json") for e in rel.evidence],
+        created_by=rel.created_by,
+        meta=dict(rel.metadata),
         created_at=rel.created_at,
     )
 
@@ -285,7 +298,33 @@ def relationship_to_domain(row: RelationshipRow) -> Relationship:
         confidence=row.confidence,
         provenance_kind=row.provenance_kind,
         finding_ids=[UUID(u) for u in row.finding_ids],
+        evidence=[RelationshipEvidence.model_validate(e) for e in row.evidence],
+        created_by=row.created_by,
+        metadata=row.meta,
         created_at=row.created_at,
+    )
+
+
+# ------------------------------------------------------------------ conflict
+def conflict_to_row(conflict: Conflict, *, now: datetime) -> ConflictRow:
+    return ConflictRow(
+        id=conflict.id,
+        investigation_id=conflict.investigation_id,
+        entity_id=conflict.entity_id,
+        attribute=conflict.attribute,
+        values={v: [str(u) for u in ids] for v, ids in conflict.values.items()},
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def conflict_to_domain(row: ConflictRow) -> Conflict:
+    return Conflict(
+        id=row.id,
+        investigation_id=row.investigation_id,
+        entity_id=row.entity_id,
+        attribute=row.attribute,
+        values={v: [UUID(u) for u in ids] for v, ids in row.values.items()},
     )
 
 

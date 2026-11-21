@@ -24,6 +24,7 @@ from app.core.logging import configure_logging
 from app.core.settings import REPO_ROOT, get_env_settings
 from app.db.session import create_engine, create_session_factory
 from app.db.uow import UnitOfWork
+from app.services.correlation import CorrelationService
 from app.services.orchestrator import InvestigationOrchestrator
 from app.services.persistence import FindingPersister
 from app.workers.jobs import run_investigation
@@ -57,6 +58,7 @@ async def startup(ctx: dict[str, Any]) -> None:
         uow_factory=uow_factory,
         deps_factory=deps_factory,
         config=config,
+        correlation=CorrelationService(uow_factory, config.settings.entity_resolution),
     )
     log.info("worker_started", collectors=registry.names())
 

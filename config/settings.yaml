@@ -58,6 +58,30 @@ entity_resolution:
   link_threshold: 0.75              # >= creates POSSIBLY_SAME_AS relationship
   review_threshold: 0.50            # [review, link) stored as hidden candidate; below discarded
   max_candidates_per_entity: 50
+  source_diversity_saturation: 3    # source_diversity = min(1, distinct sources / this)
+  # A shared mailbox provider says nothing about who owns a domain: never used as context.
+  generic_email_providers:
+    - gmail.com
+    - googlemail.com
+    - outlook.com
+    - hotmail.com
+    - live.com
+    - yahoo.com
+    - icloud.com
+    - me.com
+    - proton.me
+    - protonmail.com
+    - aol.com
+    - gmx.com
+    - mail.com
+  # One true value per subject: different values from different sources => a conflict
+  # (both are kept and shown). value_from = metadata keys tried in order ($value = normalized_value), empty => normalized_value;
+  # compare_within = metadata key that must match for two findings to be comparable.
+  functional_attributes:
+    - { name: registrar, finding_type: domain_registration, value_from: [registrar] }
+    - { name: country, finding_type: geolocation, value_from: [country_iso, $value], compare_within: basis }
+    - { name: asn, finding_type: autonomous_system }
+    - { name: certificate_not_after, finding_type: certificate, value_from: [not_after], scope: self }
 
 graph:
   max_expand_depth: 3

@@ -26,6 +26,13 @@ class EntityRow(Base):
     display_name: Mapped[str | None] = mapped_column(sa.Text)
     confidence: Mapped[float] = mapped_column(sa.Float, default=1.0)
     attributes: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    # Phase 5: findings that ARE this entity, who reported them, and who corroborates what.
+    finding_ids: Mapped[list[str]] = mapped_column(JSONType, default=list, server_default="[]")
+    sources: Mapped[list[str]] = mapped_column(JSONType, default=list, server_default="[]")
+    is_synthetic: Mapped[bool] = mapped_column(sa.Boolean, default=False, server_default=sa.false())
+    corroborated_by: Mapped[dict[str, Any]] = mapped_column(
+        JSONType, default=dict, server_default="{}"
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 

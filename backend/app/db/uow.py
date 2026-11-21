@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.audit import AuditRepository
 from app.repositories.collector_runs import CollectorRunRepository
+from app.repositories.conflicts import ConflictRepository
 from app.repositories.entities import EntityRepository
 from app.repositories.evidence import EvidenceRepository
 from app.repositories.findings import FindingRepository
@@ -38,6 +39,7 @@ class UnitOfWork:
     sources: SourceRepository
     entities: EntityRepository
     relationships: RelationshipRepository
+    conflicts: ConflictRepository
     scores: ScoreRepository
     reports: ReportRepository
     collector_runs: CollectorRunRepository
@@ -58,6 +60,7 @@ class UnitOfWork:
         self.sources = SourceRepository(session)
         self.entities = EntityRepository(session)
         self.relationships = RelationshipRepository(session)
+        self.conflicts = ConflictRepository(session)
         self.scores = ScoreRepository(session)
         self.reports = ReportRepository(session)
         self.collector_runs = CollectorRunRepository(session)

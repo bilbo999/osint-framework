@@ -16,6 +16,7 @@ from app.domain import (
     TargetSeeds,
     TargetType,
 )
+from app.domain.entity import RelationshipEvidence
 from app.domain.enums import CollectorRunStatus, InvestigationStatus
 from app.domain.records import (
     AuditEvent,
@@ -151,6 +152,10 @@ def test_remaining_records_round_trip() -> None:
         display_name="Example",
         confidence=0.7,
         attributes={"k": [1, 2]},
+        finding_ids=[uuid4()],
+        sources=["crtsh", "dns"],
+        is_synthetic=True,
+        corroborated_by={str(uuid4()): [uuid4()]},
         created_at=when,
         updated_at=when,
     )
@@ -162,6 +167,9 @@ def test_remaining_records_round_trip() -> None:
         confidence=0.5,
         provenance_kind=ProvenanceKind.CORRELATED,
         finding_ids=[uuid4()],
+        evidence=[RelationshipEvidence(finding_id=uuid4(), role="hint", weight=0.5)],
+        created_by="collector:dns_records",
+        metadata={"stated_by": ["dns_records"], "n": 1.5},
         created_at=when,
     )
     score = Score(

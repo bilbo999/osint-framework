@@ -232,6 +232,47 @@ emite `phone` si es posible (con `metadata.valid` real) y solo `phone_metadata(v
 (8) *reverse_dns / email_basics.* El `domain` derivado (registrable del PTR, dominio del email) es DERIVED
 con `derived_from`, no OBSERVED, para respetar la regla 3 de CLAUDE.md.
 
+### ADR-019 — Fase 5: entity resolution y motor de correlación (decisiones de implementación)
+(1) *Ids deterministas.* `Entity`, `Relationship` y `Conflict` usan `uuid5` sobre su clave natural
+(`app/domain/entity.py`); es lo que hace idempotente a `CorrelationService.run()`: la segunda ejecución encuentra
+cada fila por id y solo escribe lo nuevo o cambiado (cada alta/cambio escribe también `graph_outbox`:
+`upsert_entity`, `upsert_relationship`, `delete_relationship`). La arista de `relationships` coincide con su
+restricción única `edge`; `POSSIBLY_SAME_AS` se guarda una sola vez con los ids en orden canónico.
+(2) *Merge exacto.* Los tipos de `never_auto_merge_entity_types` (persona, organización, username) tienen **una
+entidad por fuente**: el mismo nombre de dos fuentes son dos entidades enlazadas por candidato (similitud 1.0),
+nunca una; repetirlo dentro de una fuente sí se deduplica. `is_synthetic` forma parte de la identidad: datos de
+demo y reales no se fusionan ni se comparan. `host_entity_type()`: `domain` solo si el valor es el dominio
+registrable, si no `subdomain` (§A.5).
+(3) *Sujeto de un hint / atributos.* El sujeto de `relation_hint` se busca (sin distinguir mayúsculas) y, si no
+existe, se **crea implícito**: `finding_ids=[]` y `attributes["relation_hint_subject"]` con los findings que lo
+nombran (rastro). Un atributo sin hint busca su sujeto por: `domain_registration` (su propio valor) → `derived_from`
+→ target del finding; si nada lo identifica queda sin adjuntar (no se inventa dueño).
+(4) *Provenance de relaciones.* Una relación declarada por la fuente es OBSERVED si al menos un finding que la
+afirma es OBSERVED y **DERIVED** si todos son derivados (desviación respecto a "relation_hint ⇒ OBSERVED": un
+`domain` derivado del email no es un hecho observado, regla 3 de CLAUDE.md). `POSSIBLY_SAME_AS` es siempre
+CORRELATED, `created_by="correlation"`, `confidence = MatchScore.score` (provisional hasta la Fase 7) y
+`metadata.match_score` = features + pesos + score. `Relationship` valida estas reglas.
+(5) *ER.* Solo person/organization/username/email entran en blocking (claves comparables entre tipos:
+`johnsmith`, inicial+apellido). Cada par se puntúa por sí solo (sin transitividad) y se conserva si
+≥ `review_threshold`; el tope `max_candidates_per_entity` se aplica de forma voraz por score. Los candidatos entre
+`review` y `link` se devuelven en `ResolutionResult.candidates` pero **no se persisten** (la UI de revisión queda
+fuera de alcance). `shared_context` usa claves `target`/`evidencia`/`derivación`; dos emails del mismo dominio solo
+cuentan si no es un proveedor genérico (`generic_email_providers`).
+(6) *Config nueva* en `entity_resolution` (con valores en `settings.yaml`): `source_diversity_saturation`,
+`generic_email_providers` y `functional_attributes` (registrador, país, ASN, `not_after` del certificado; cada uno
+con `value_from`, `compare_within` y `scope`). Conflicto = valores distintos (tras normalizar mayúsculas y
+formato de fechas) **de al menos dos fuentes**; ambos se guardan. El país solo se compara dentro de la misma
+`basis` (país de registro ≠ ubicación GeoIP).
+(7) *Persistencia.* Migración `0002_conflicts`: tabla `conflicts` (única por investigación/entidad/atributo) y columnas
+nuevas con `server_default` en `entities` (`finding_ids`, `sources`, `is_synthetic`, `corroborated_by`) y
+`relationships` (`evidence`, `created_by`, `metadata`); `finding_ids` de la relación = ids de su evidencia. Una
+`POSSIBLY_SAME_AS` que deja de producirse (umbral más estricto) se **retira** y encola `delete_relationship`; las
+relaciones declaradas nunca se retiran. La migración se probó sobre SQLite (`upgrade`, `check`, `downgrade`);
+**no** contra PostgreSQL real (sin Docker en la máquina de desarrollo): ejecutar `-m integration` con `OSINT_TEST_DATABASE_URL`.
+(8) *Orquestador.* Recibe `correlation: CorrelationRunner | None` (último parámetro, opcional) y la ejecuta una
+vez tras persistir todos los findings si hubo algún collector con éxito y findings. Es best-effort: un fallo se
+registra (`correlation_failed`) y no cambia el estado de la investigación. El worker la cablea con `CorrelationService`.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

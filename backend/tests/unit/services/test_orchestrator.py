@@ -11,6 +11,7 @@ from uuid import UUID
 import pytest
 from structlog.testing import capture_logs
 
+from app.analyzers.correlation import CorrelationResult
 from app.collectors.base import Collector, CollectorDependencies
 from app.collectors.registry import CollectorRegistry
 from app.collectors.resilience import (
@@ -32,6 +33,7 @@ from app.domain import (
 )
 from app.domain.records import CollectorRun
 from app.schemas.investigation import TargetCreate
+from app.services.correlation import CorrelationRunner
 from app.services.errors import (
     InvestigationClosedError,
     InvestigationNotFoundError,
@@ -101,6 +103,7 @@ def make_harness(
         overrides: dict[str, CollectorOverride] | None = None,
         target_value: str = "example.com",
         persister_override: FindingPersister | None = None,
+        correlation: CorrelationRunner | None = None,
         **execution: object,
     ) -> Harness:
         registry = CollectorRegistry()
@@ -119,6 +122,7 @@ def make_harness(
             deps_factory=lambda cls: CollectorDependencies(clock=lambda: FIXED_NOW),
             config=config,
             clock=lambda: FIXED_NOW,
+            correlation=correlation,
         )
         investigation = await investigation_service.create("case", None)
         root = await investigation_service.add_target(
@@ -252,6 +256,73 @@ async def test_no_applicable_collector_fails_the_investigation(
 
     assert await h.orchestrator.run(h.investigation_id) is InvestigationStatus.FAILED
     assert await h.runs() == []
+
+
+# ------------------------------------------------------------------------------ correlation
+class RecordingCorrelation:
+    """Stands in for CorrelationService: remembers when it ran and what was stored by then."""
+
+    def __init__(self, uow_factory: Callable[[], UnitOfWork], *, fail: bool = False) -> None:
+        self._uow_factory = uow_factory
+        self._fail = fail
+        self.calls: list[UUID] = []
+        self.findings_seen: list[int] = []
+        self.status_seen: list[InvestigationStatus] = []
+
+    async def run(self, investigation_id: UUID) -> CorrelationResult:
+        self.calls.append(investigation_id)
+        async with self._uow_factory() as uow:
+            self.findings_seen.append(await uow.findings.count_by_investigation(investigation_id))
+            investigation = await uow.investigations.get(investigation_id)
+            assert investigation is not None
+            self.status_seen.append(investigation.status)
+        if self._fail:
+            raise RuntimeError("correlation exploded")
+        return CorrelationResult(relationships=[], conflicts=[])
+
+
+async def test_correlation_runs_once_after_every_finding_is_stored(
+    make_harness: Callable[..., Awaitable[Harness]], uow_factory: Callable[[], UnitOfWork]
+) -> None:
+    recorder = RecordingCorrelation(uow_factory)
+    h = await make_harness(
+        [make_collector("alpha", Script()), make_collector("beta", Script())],
+        correlation=recorder,
+    )
+
+    status = await h.orchestrator.run(h.investigation_id)
+
+    assert status is InvestigationStatus.COMPLETED
+    assert recorder.calls == [h.investigation_id]
+    assert recorder.findings_seen == [2]  # both collectors' findings were already persisted
+    assert recorder.status_seen == [InvestigationStatus.RUNNING]  # before the final status
+
+
+async def test_a_failing_correlation_never_changes_the_outcome(
+    make_harness: Callable[..., Awaitable[Harness]], uow_factory: Callable[[], UnitOfWork]
+) -> None:
+    recorder = RecordingCorrelation(uow_factory, fail=True)
+    h = await make_harness([make_collector("alpha", Script())], correlation=recorder)
+
+    with capture_logs() as logs:
+        status = await h.orchestrator.run(h.investigation_id)
+
+    assert status is InvestigationStatus.COMPLETED
+    assert await h.status() is InvestigationStatus.COMPLETED
+    assert next(e for e in logs if e["event"] == "correlation_failed")["error"] == "RuntimeError"
+    assert len(await h.findings()) == 1  # nothing lost
+
+
+async def test_correlation_is_skipped_when_no_collector_produced_findings(
+    make_harness: Callable[..., Awaitable[Harness]], uow_factory: Callable[[], UnitOfWork]
+) -> None:
+    recorder = RecordingCorrelation(uow_factory)
+    h = await make_harness(
+        [make_collector("crashy", Script(RuntimeError("boom")))], correlation=recorder
+    )
+
+    assert await h.orchestrator.run(h.investigation_id) is InvestigationStatus.FAILED
+    assert recorder.calls == []
 
 
 # ------------------------------------------------------------------------------ api keys

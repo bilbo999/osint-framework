@@ -1,4 +1,4 @@
-"""Entity persistence (basic; resolution logic arrives in Phase 5)."""
+"""Entity persistence."""
 
 from __future__ import annotations
 
@@ -17,6 +17,20 @@ class EntityRepository(BaseRepository):
     async def add(self, entity: Entity) -> None:
         self._session.add(entity_to_row(entity))
         await self._session.flush()
+
+    async def update(self, entity: Entity) -> None:
+        """Replace the stored row with the same id (`created_at` comes from `entity`)."""
+        await self._session.merge(entity_to_row(entity))
+        await self._session.flush()
+
+    async def list_all(self, investigation_id: UUID) -> list[Entity]:
+        """Every entity of the investigation (no paging: the correlation needs all of them)."""
+        result = await self._session.scalars(
+            sa.select(EntityRow)
+            .where(EntityRow.investigation_id == investigation_id)
+            .order_by(EntityRow.created_at, EntityRow.id)
+        )
+        return [entity_to_domain(r) for r in result]
 
     async def get(self, entity_id: UUID) -> Entity | None:
         row = await self._session.get(EntityRow, entity_id)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -30,6 +31,17 @@ class RelationshipRow(Base):
     confidence: Mapped[float] = mapped_column(sa.Float)
     provenance_kind: Mapped[ProvenanceKind] = mapped_column(enum_column(ProvenanceKind))
     finding_ids: Mapped[list[str]] = mapped_column(JSONType, default=list)
+    # Phase 5: per-finding evidence (role, weight), who created it, and the explanation
+    # (a CORRELATED relation stores its full match score here).
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONType, default=list, server_default="[]"
+    )
+    created_by: Mapped[str] = mapped_column(
+        sa.String(80), default="correlation", server_default="correlation"
+    )
+    meta: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONType, default=dict, server_default="{}"
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
     __table_args__ = (

@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from app.domain.entity import RelationshipEvidence
 from app.domain.enums import (
     CollectorRunStatus,
     EntityType,
@@ -62,6 +63,12 @@ class Entity(_Record):
     display_name: str | None = None
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     attributes: dict[str, JsonValue] = Field(default_factory=dict)
+    finding_ids: list[UUID] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    is_synthetic: bool = False
+    corroborated_by: dict[str, list[UUID]] = Field(
+        default_factory=dict, description="finding id -> findings from other sources that agree"
+    )
     created_at: AwareDatetime = Field(default_factory=_now)
     updated_at: AwareDatetime = Field(default_factory=_now)
 
@@ -75,6 +82,9 @@ class Relationship(_Record):
     confidence: float = Field(ge=0.0, le=1.0)
     provenance_kind: ProvenanceKind
     finding_ids: list[UUID] = Field(default_factory=list)
+    evidence: list[RelationshipEvidence] = Field(default_factory=list)
+    created_by: str = "correlation"
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
     created_at: AwareDatetime = Field(default_factory=_now)
 
 
