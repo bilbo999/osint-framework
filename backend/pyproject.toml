@@ -41,6 +41,8 @@ dependencies = [
 [project.optional-dependencies]
 # WeasyPrint needs system libraries (Pango). Installed in the Docker image; optional locally.
 pdf = ["weasyprint>=63.0"]
+# MaxMind GeoLite2 reader for the geoip_maxmind collector (the .mmdb is licensed separately).
+geoip = ["maxminddb>=2.6"]
 
 [project.scripts]
 osint = "app.cli.main:app"
@@ -60,6 +62,7 @@ dev = [
     "black>=24.10",
     "mypy>=1.13",
     "types-pyyaml>=6.0",
+    "maxminddb>=2.6",  # keeps `uv sync` from removing it; production uses the `geoip` extra
 ]
 
 [build-system]

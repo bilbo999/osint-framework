@@ -68,7 +68,7 @@ collectors:
       bootstrap_url_v6: https://data.iana.org/rdap/ipv6.json
   cymru_asn:                          # Team Cymru IP-to-ASN via DNS
     rate_limit: { requests: 5, per_seconds: 1 }
-  geoip_maxmind:                      # local GeoLite2 database; disabled unless provided
+  geoip_maxmind:                      # local GeoLite2 database (needs maxminddb + the .mmdb)
     enabled: false
     options:
       database_path: var/geoip/GeoLite2-City.mmdb
