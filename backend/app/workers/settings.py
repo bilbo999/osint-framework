@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, ClassVar
 
 import structlog
+from arq import cron
 from arq.connections import RedisSettings
 
 from app.collectors.deps import DefaultDependencyFactory
@@ -24,10 +25,13 @@ from app.core.logging import configure_logging
 from app.core.settings import REPO_ROOT, get_env_settings
 from app.db.session import create_engine, create_session_factory
 from app.db.uow import UnitOfWork
+from app.graph.driver import close_driver, create_driver_if_configured
+from app.graph.store import Neo4jGraphStore
+from app.graph.sync import GraphSyncService
 from app.services.correlation import CorrelationService
 from app.services.orchestrator import InvestigationOrchestrator
 from app.services.persistence import FindingPersister
-from app.workers.jobs import run_investigation
+from app.workers.jobs import run_investigation, sync_graph
 
 log = structlog.get_logger(__name__)
 
@@ -50,6 +54,12 @@ async def startup(ctx: dict[str, Any]) -> None:
     executor = DefaultResilientExecutor(RedisRateLimiter(ctx["redis"]), CircuitBreakerRegistry())
     registry = create_registry(config.collectors, REPO_ROOT)
     ctx["engine"] = engine
+    graph_driver = create_driver_if_configured()
+    ctx["graph_driver"] = graph_driver
+    if graph_driver is not None:
+        ctx["graph_sync"] = GraphSyncService(
+            uow_factory, Neo4jGraphStore(graph_driver), config.settings.graph
+        )
     ctx["deps_factory"] = deps_factory
     ctx["orchestrator"] = InvestigationOrchestrator(
         registry=registry,
@@ -68,14 +78,24 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     deps_factory: DefaultDependencyFactory | None = ctx.get("deps_factory")
     if deps_factory is not None:
         await deps_factory.aclose()
+    await close_driver(ctx.get("graph_driver"))
     engine = ctx.get("engine")
     if engine is not None:
         await engine.dispose()
     log.info("worker_stopped")
 
 
+def _sync_seconds() -> set[int]:
+    interval = get_config().settings.graph.sync_interval_seconds
+    return set(range(0, 60, interval))
+
+
 class WorkerSettings:
-    functions: ClassVar[list[Any]] = [run_investigation]
+    functions: ClassVar[list[Any]] = [run_investigation, sync_graph]
+    # Periodic drain: events queued while Neo4j was down are applied when it comes back.
+    cron_jobs: ClassVar[list[Any]] = [
+        cron(sync_graph, second=_sync_seconds(), run_at_startup=True, unique=True)
+    ]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(get_env_settings().redis_url)

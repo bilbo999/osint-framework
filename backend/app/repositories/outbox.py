@@ -1,4 +1,4 @@
-"""graph_outbox persistence (ADR-004). Consumed by GraphSyncService in Phase 6."""
+"""graph_outbox persistence (ADR-004). Consumed by GraphSyncService (app.graph.sync)."""
 
 from __future__ import annotations
 
@@ -18,10 +18,11 @@ class OutboxRepository(BaseRepository):
         self._session.add(outbox_to_row(event))
         await self._session.flush()
 
-    async def list_pending(self, *, limit: int = 100) -> list[OutboxEvent]:
+    async def list_pending(self, *, limit: int = 100, after_id: int = 0) -> list[OutboxEvent]:
+        """Unprocessed events in id order. `after_id` pages past events a caller already tried."""
         result = await self._session.scalars(
             sa.select(OutboxRow)
-            .where(OutboxRow.processed_at.is_(None))
+            .where(OutboxRow.processed_at.is_(None), OutboxRow.id > after_id)
             .order_by(OutboxRow.id)
             .limit(limit)
         )
@@ -38,4 +39,12 @@ class OutboxRepository(BaseRepository):
     async def mark_processed(self, event_id: int, *, at: datetime) -> None:
         await self._session.execute(
             sa.update(OutboxRow).where(OutboxRow.id == event_id).values(processed_at=at)
+        )
+
+    async def mark_failed(self, event_id: int, *, error: str) -> None:
+        """The event stays pending; `attempts` counts how many times it was tried."""
+        await self._session.execute(
+            sa.update(OutboxRow)
+            .where(OutboxRow.id == event_id)
+            .values(attempts=OutboxRow.attempts + 1, last_error=error[:2000])
         )

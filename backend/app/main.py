@@ -12,6 +12,7 @@ from app.api.v1.router import api_router
 from app.core.config import AppConfig, get_config
 from app.core.settings import get_env_settings
 from app.db.session import create_engine, create_session_factory
+from app.graph.driver import close_driver, create_driver_if_configured
 
 log = structlog.get_logger(__name__)
 
@@ -20,9 +21,13 @@ log = structlog.get_logger(__name__)
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     """Create the DB engine on startup and dispose it on shutdown.
 
-    Without DATABASE_URL the app still starts (liveness works) but readiness reports 503.
+    Without DATABASE_URL or NEO4J_PASSWORD the app still starts (liveness works) but readiness
+    reports 503. The Neo4j driver is created lazily by the neo4j package: no connection is made
+    here, so an unreachable Neo4j never prevents startup.
     """
-    secret = get_env_settings().database_url
+    env = get_env_settings()
+    application.state.graph_driver = create_driver_if_configured(env)
+    secret = env.database_url
     application.state.engine = None
     application.state.session_factory = None
     if secret is None:
@@ -34,6 +39,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await close_driver(application.state.graph_driver)
+        application.state.graph_driver = None
         engine = application.state.engine
         if engine is not None:
             await engine.dispose()

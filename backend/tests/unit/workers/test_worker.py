@@ -12,7 +12,7 @@ from app.collectors.deps import DefaultDependencyFactory
 from app.core.config import get_config
 from app.domain import InvestigationStatus
 from app.services.queue import RUN_INVESTIGATION_JOB
-from app.workers.jobs import run_investigation
+from app.workers.jobs import run_investigation, sync_graph
 from app.workers.settings import JOB_TIMEOUT_GRACE_SECONDS, WorkerSettings, shutdown
 
 
@@ -38,8 +38,8 @@ async def test_job_runs_the_orchestrator_and_returns_the_status() -> None:
 
 
 def test_worker_settings_register_the_job_under_the_name_the_queue_enqueues() -> None:
-    assert [f.__name__ for f in WorkerSettings.functions] == [RUN_INVESTIGATION_JOB]
-    assert WorkerSettings.functions == [run_investigation]
+    assert [f.__name__ for f in WorkerSettings.functions] == [RUN_INVESTIGATION_JOB, "sync_graph"]
+    assert WorkerSettings.functions == [run_investigation, sync_graph]
 
 
 def test_worker_settings_are_safe_for_long_investigations() -> None:
@@ -61,3 +61,41 @@ async def test_shutdown_closes_the_shared_http_client() -> None:
 
 async def test_shutdown_tolerates_a_partial_startup() -> None:
     await shutdown({})
+
+
+class FakeSync:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def drain(self, max_batches: int | None = None) -> int:
+        self.calls += 1
+        return 7
+
+
+async def test_sync_graph_job_drains_the_outbox() -> None:
+    sync = FakeSync()
+    assert await sync_graph({"graph_sync": sync}) == 7
+    assert sync.calls == 1
+
+
+async def test_sync_graph_job_is_a_noop_without_neo4j_configured() -> None:
+    assert await sync_graph({}) == 0
+
+
+def test_sync_graph_runs_periodically_using_the_configured_interval() -> None:
+    (job,) = WorkerSettings.cron_jobs
+    interval = get_config().settings.graph.sync_interval_seconds
+    assert job.coroutine is sync_graph
+    assert job.second == set(range(0, 60, interval))
+
+
+async def test_shutdown_closes_the_graph_driver() -> None:
+    class Driver:
+        closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    driver = Driver()
+    await shutdown({"graph_driver": driver})
+    assert driver.closed

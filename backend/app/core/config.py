@@ -145,6 +145,7 @@ class GraphSection(_Strict):
     max_nodes_returned: PositiveInt
     default_min_confidence: Unit
     outbox_batch_size: PositiveInt
+    sync_interval_seconds: Annotated[int, Field(ge=5, le=60)]
 
 
 class ReportsSection(_Strict):

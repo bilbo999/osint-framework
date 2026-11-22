@@ -1,10 +1,11 @@
-"""Liveness (`/health`) and readiness (`/health/ready`). Neo4j/Redis checks arrive in Phase 6."""
+"""Liveness (`/health`) and readiness (`/health/ready`: PostgreSQL + Neo4j)."""
 
 from typing import Literal
 
 import sqlalchemy as sa
 import structlog
 from fastapi import APIRouter, Request, Response, status
+from neo4j import AsyncDriver
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -31,21 +32,42 @@ async def health() -> HealthResponse:
 
 @router.get("/health/ready", response_model=ReadinessResponse)
 async def ready(request: Request, response: Response) -> ReadinessResponse:
-    """200 when PostgreSQL answers `SELECT 1`; 503 otherwise (no details leaked)."""
-    database_ok = False
+    """200 when every dependency answers; 503 otherwise, with the status of each one.
+
+    Only dependency names and ok/fail are exposed (no error details).
+    """
+    checks: dict[str, Literal["ok", "fail"]] = {
+        "database": "ok" if await _database_ok(request) else "fail",
+        "graph": "ok" if await _graph_ok(request) else "fail",
+    }
+    healthy = all(v == "ok" for v in checks.values())
+    if not healthy:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return ReadinessResponse(status="ready" if healthy else "unavailable", checks=checks)
+
+
+async def _database_ok(request: Request) -> bool:
     factory: async_sessionmaker[AsyncSession] | None = getattr(
         request.app.state, "session_factory", None
     )
-    if factory is not None:
-        try:
-            async with factory() as session:
-                await session.execute(sa.text("SELECT 1"))
-            database_ok = True
-        except Exception as exc:
-            log.warning("readiness_database_check_failed", error=type(exc).__name__)
-    if not database_ok:
-        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return ReadinessResponse(
-        status="ready" if database_ok else "unavailable",
-        checks={"database": "ok" if database_ok else "fail"},
-    )
+    if factory is None:
+        return False
+    try:
+        async with factory() as session:
+            await session.execute(sa.text("SELECT 1"))
+        return True
+    except Exception as exc:
+        log.warning("readiness_database_check_failed", error=type(exc).__name__)
+        return False
+
+
+async def _graph_ok(request: Request) -> bool:
+    driver: AsyncDriver | None = getattr(request.app.state, "graph_driver", None)
+    if driver is None:
+        return False
+    try:
+        await driver.verify_connectivity()
+        return True
+    except Exception as exc:
+        log.warning("readiness_graph_check_failed", error=type(exc).__name__)
+        return False

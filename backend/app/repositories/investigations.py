@@ -32,6 +32,14 @@ class InvestigationRepository(BaseRepository):
         )
         return [investigation_to_domain(r) for r in result]
 
+    async def list_ids(self) -> list[UUID]:
+        result = await self._session.scalars(
+            sa.select(InvestigationRow.id).order_by(
+                InvestigationRow.created_at, InvestigationRow.id
+            )
+        )
+        return list(result)
+
     async def set_status(
         self,
         investigation_id: UUID,

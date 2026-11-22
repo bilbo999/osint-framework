@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -35,6 +36,14 @@ class EntityRepository(BaseRepository):
     async def get(self, entity_id: UUID) -> Entity | None:
         row = await self._session.get(EntityRow, entity_id)
         return entity_to_domain(row) if row else None
+
+    async def get_many(self, entity_ids: Collection[UUID]) -> list[Entity]:
+        if not entity_ids:
+            return []
+        result = await self._session.scalars(
+            sa.select(EntityRow).where(EntityRow.id.in_(list(entity_ids))).order_by(EntityRow.id)
+        )
+        return [entity_to_domain(r) for r in result]
 
     async def list_by_investigation(
         self,

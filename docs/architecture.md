@@ -285,6 +285,47 @@ DERIVED por el collector y 3 `POSSIBLY_SAME_AS` CORRELATED, 10 eventos de outbox
 pendiente (7) de ADR-016 (el script Lua y el worker arq contra Redis real). Esa ejecución confirma la desviación (4): los
 hints de `seed_pivot` son DERIVED y no deben salir como OBSERVED.
 
+### ADR-020 — Fase 6: Neo4j y grafo (decisiones de implementación y desviaciones)
+(1) *Estado-no-payload.* `GraphSyncService` relee PostgreSQL por id: una fila de relación que ya no existe significa
+"borrar" (cubre `delete_relationship`), así el orden de eventos en un lote es irrelevante y un payload obsoleto nunca
+gana. Cada relación arrastra la carga de sus extremos (upsert idempotente) aunque su propio evento fallara.
+(2) *Fallos.* Lote en bloque; si falla se reintenta evento a evento (el culpable queda pendiente con `attempts+1` y
+`last_error`, el resto avanza; en un mismo `drain` no se reintenta). `GraphUnavailableError` (Neo4j caído o credenciales
+rechazadas) detiene el drenaje sin tocar `attempts`: el outbox acumula. No hay tope de intentos (un evento venenoso se
+reintenta en cada drenaje; añadir un límite requeriría config nueva).
+(3) *Semántica común de consultas* (documentada en `store.py`, verificada contra ambos stores con la misma batería):
+`neighbors` = alcanzables en ≤ `depth` saltos no dirigidos por aristas con `confidence ≥ min` y nodos del tipo pedido
+(el inicial siempre); orden (distancia, id); el inicial cuenta para `limit`; las aristas devueltas son **todas las
+cualificantes entre los nodos devueltos** (inducidas, no solo las del camino). `subgraph` con `min_confidence` descarta
+nodos que **se quedan** aislados por el filtro; un nodo que nunca tuvo aristas se conserva.
+(4) *Aislamiento*: todo se filtra por `investigation_id`; los extremos de una arista se emparejan por id **e**
+investigación. `rebuild(None)` hace `clear()` de **todos** los `:Entity` de la base Neo4j (no solo los de PostgreSQL), por
+eso es el único modo de purgar huérfanos; úsese solo con una base dedicada.
+(5) *Verificación con Docker real (2026-11-22)*: `neo4j:5-community` con el healthcheck de `cypher-shell`; la misma batería de
+queries pasa contra `InMemoryGraphStore` y Neo4j real, más 6 tests de integración (constraints, upsert idempotente,
+propiedades, `delete_investigation`, sync + `rebuild` equivalentes, error de conexión). `/health/ready` verificado con
+Neo4j parado (503, `graph: fail`).
+
+**Desviaciones respecto a `phase-06.md`** (las marcadas ⚠ contradicen directamente lo planeado):
+- ⚠ `/health/ready` cambia su contrato de la Fase 2: ahora `checks` = `{database, graph}` y Neo4j **no configurado**
+  (sin `NEO4J_PASSWORD`) también da 503. Se actualizaron los tests de la Fase 2. No se añadió Redis (el docstring antiguo
+  lo mencionaba; la fase solo pide Neo4j).
+- ⚠ Eventos de outbox: la fase lista tres (`upsert_entity`, `upsert_relationship`, `delete_investigation`) pero la Fase 5 ya
+  emite un cuarto, `delete_relationship`; se soporta.
+- ⚠ `GraphStore` gana `delete_relationships(investigation_id, ids)` y `clear()` (necesarios para el evento anterior y para
+  `rebuild(None)`); la firma de la fase no los incluye.
+- ⚠ Test de la Fase 3 `functions == [run_investigation]` actualizado (ahora incluye `sync_graph`).
+- Config nueva `graph.sync_interval_seconds` (5–60, `settings.yaml` + `GraphSection`): el worker registra `sync_graph`
+  también como cron (la fase solo pedía el job) para drenar el outbox al volver Neo4j.
+- Solo se crean constraint de unicidad para nodos (`Entity.id`); para relaciones, índices por tipo sobre `id` (no
+  unicidad: no verificado en Community). `GraphNode.value` = `display_name` o, si falta, `normalized_value`.
+- Añadidos no previstos: `CytoscapeGraph.truncated`, `is_inference` por arista (regla 3 de CLAUDE.md),
+  `GraphQueryService.neighbors`, y métodos de repositorio aditivos (`OutboxRepository.list_pending(after_id)`,
+  `mark_failed`, `EntityRepository/RelationshipRepository.get_many`, `InvestigationRepository.list_ids`).
+- No se encola `sync_graph` al terminar una investigación; el cron lo cubre (latencia ≤ `sync_interval_seconds`).
+- Riesgo: `neighbors` usa caminos de longitud variable (sin APOC); en hubs muy densos con `max_expand_depth` alto el
+  coste crece. Con el valor por defecto (3) es aceptable.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from app.graph.sync import GraphSyncService
 from app.services.orchestrator import InvestigationRunner
 
 
@@ -15,3 +16,15 @@ async def run_investigation(
     runner: InvestigationRunner = ctx["orchestrator"]
     status = await runner.run(UUID(investigation_id), only)
     return status.value
+
+
+async def sync_graph(ctx: dict[str, Any]) -> int:
+    """Drain the graph outbox into Neo4j; returns the number of events applied.
+
+    Also run periodically (see WorkerSettings.cron_jobs), so events accumulated while Neo4j
+    was down are applied once it is back. Never raises because the graph is unavailable.
+    """
+    sync: GraphSyncService | None = ctx.get("graph_sync")
+    if sync is None:
+        return 0  # NEO4J_PASSWORD not configured: the projection is disabled
+    return await sync.drain()

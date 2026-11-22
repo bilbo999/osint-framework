@@ -1,4 +1,4 @@
-# Local development services (Phase 2). The full stack (api, worker, frontend, neo4j) arrives in Phase 13a.
+# Local development services (Phase 2). The full stack (api, worker, frontend) arrives in Phase 13a.
 # Credentials come from .env (copy .env.example); there are intentionally no default passwords here.
 services:
   postgres:
@@ -32,6 +32,26 @@ services:
       timeout: 3s
       retries: 10
 
+  neo4j:
+    image: neo4j:5-community
+    restart: unless-stopped
+    environment:
+      # Community edition: single user "neo4j". No APOC/GDS plugins (ADR-004).
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
+      HEALTHCHECK_PASSWORD: ${NEO4J_PASSWORD}  # NEO4J_* names would be parsed as server settings
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$$HEALTHCHECK_PASSWORD\" 'RETURN 1' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
 volumes:
   postgres_data:
   redis_data:
+  neo4j_data:

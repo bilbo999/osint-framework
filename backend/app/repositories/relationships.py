@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -37,6 +38,16 @@ class RelationshipRepository(BaseRepository):
     async def get(self, relationship_id: UUID) -> Relationship | None:
         row = await self._session.get(RelationshipRow, relationship_id)
         return relationship_to_domain(row) if row else None
+
+    async def get_many(self, relationship_ids: Collection[UUID]) -> list[Relationship]:
+        if not relationship_ids:
+            return []
+        result = await self._session.scalars(
+            sa.select(RelationshipRow)
+            .where(RelationshipRow.id.in_(list(relationship_ids)))
+            .order_by(RelationshipRow.id)
+        )
+        return [relationship_to_domain(r) for r in result]
 
     async def list_by_investigation(
         self, investigation_id: UUID, *, limit: int = 100, offset: int = 0
