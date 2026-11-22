@@ -17,6 +17,7 @@ from app.domain import (
     RelationHint,
     RelationType,
 )
+from app.domain.finding import USER_SEED_ORIGIN
 from tests.conftest import FIXED_NOW
 
 
@@ -221,3 +222,12 @@ def test_confidence_bounds(investigation_id: UUID) -> None:
 def test_unknown_fields_forbidden(investigation_id: UUID) -> None:
     with pytest.raises(ValidationError):
         make(investigation_id, severity="high")
+
+
+def test_user_seed_findings_are_recognised_by_their_origin(investigation_id: UUID) -> None:
+    seed = make(investigation_id, metadata={"origin": USER_SEED_ORIGIN})
+    other = make(investigation_id, metadata={"origin": "crtsh"})
+
+    assert seed.is_user_seed is True
+    assert other.is_user_seed is False
+    assert make(investigation_id).is_user_seed is False

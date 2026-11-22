@@ -1,0 +1,82 @@
+# Frozen scoring config used ONLY by the golden tests, so tuning config/scoring.yaml never
+# breaks the hand-calculated expectations. Same schema as config/scoring.yaml.
+version: 7
+
+confidence:
+  weights:
+    source_reliability: 0.30
+    evidence_quality: 0.20
+    entity_match: 0.20
+    corroboration: 0.20
+    freshness: 0.10
+  provenance_caps: { OBSERVED: 1.00, DERIVED: 0.95, CORRELATED: 0.80, INFERRED: 0.60 }
+  source_reliability: { default: 0.60, dns: 0.90, hibp: 0.90, local_parser: 1.00 }
+  evidence_quality: { default: 0.50, none: 0.30, dns_response: 0.90, tls_certificate: 1.00 }
+  corroboration: { saturation_sources: 3 }
+  freshness:
+    default_half_life_days: 180
+    half_life_days: { ns_record: 90, ip_address: 30, breach_exposure: 3650 }
+
+exposure:
+  total_max: 100
+  min_confidence: 0.20
+  provenance_multipliers: { OBSERVED: 1.0, DERIVED: 0.9, CORRELATED: 0.6, INFERRED: 0.4 }
+  categories:
+    identity:
+      label: Identity
+      description: d
+      max_points: 20
+      rules:
+        - { id: identity.person_name, finding_types: [person_name], points: 6, max_occurrences: 1,
+            explanation: "A name is public." }
+    contact:
+      label: Contact
+      description: d
+      max_points: 15
+      rules:
+        - { id: contact.email, finding_types: [email], points: 4, max_occurrences: 3,
+            explanation: "Emails are public." }
+        - { id: contact.phone, finding_types: [phone], points: 6, max_occurrences: 2,
+            explanation: "Phones are public." }
+    credential:
+      label: Credential
+      description: d
+      max_points: 25
+      rules:
+        - { id: credential.breach, finding_types: [breach_exposure], points: 8, max_occurrences: 4,
+            explanation: "In a breach (also counted as historical when old: intentional)." }
+    social:
+      label: Social
+      description: d
+      max_points: 15
+      rules:
+        - { id: social.account, finding_types: [account_presence], points: 3, max_occurrences: 5,
+            explanation: "A public account exists." }
+    infrastructure:
+      label: Infrastructure
+      description: d
+      max_points: 10
+      rules:
+        - { id: infrastructure.subdomain, finding_types: [subdomain], points: 0.5, max_occurrences: 10,
+            explanation: "Subdomains are enumerable." }
+        - { id: infrastructure.no_dmarc, finding_types: [dmarc_policy], points: 2, max_occurrences: 1,
+            metadata_equals: { policy: none }, explanation: "DMARC is none." }
+    historical:
+      label: Historical
+      description: d
+      max_points: 10
+      rules:
+        - { id: historical.old_breach, finding_types: [breach_exposure], points: 1, max_occurrences: 5,
+            metadata_equals: { older_than_5_years: true }, explanation: "Old breach remains listed." }
+    correlation:
+      label: Correlation
+      description: d
+      max_points: 5
+      rules:
+        - { id: correlation.possible_same_entity, kind: relationship,
+            relationship_types: [POSSIBLY_SAME_AS], points: 1, max_occurrences: 5,
+            explanation: "Identifiers can be linked." }
+
+severity:
+  default: info
+  by_finding_type: { breach_exposure: high, email: medium, account_presence: low }

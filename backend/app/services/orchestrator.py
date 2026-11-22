@@ -11,7 +11,9 @@
   none -> FAILED (see `compute_final_status`).
 
 Correlation (Phase 5) runs once the collectors are done and their findings are stored; a failing
-correlation is logged and never changes the investigation status. Scoring (Phase 7) hooks in after.
+correlation is logged and never changes the investigation status. Scoring (Phase 7) follows, always
+in this order: confidence (findings, relationships, entities) and then the Exposure Score, which is
+built from those stored confidences; so a failing confidence step also skips the exposure.
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ from app.domain.enums import CollectorRunStatus, FindingType, InvestigationStatu
 from app.domain.finding import Finding
 from app.domain.records import AuditEvent
 from app.domain.target import Target
+from app.scoring.confidence import ConfidenceRunner
+from app.scoring.exposure import ExposureRunner
 from app.services.correlation import CorrelationRunner
 from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.services.persistence import FindingPersister
@@ -124,6 +128,8 @@ class InvestigationOrchestrator:
         config: AppConfig,
         clock: Callable[[], datetime] = _utc_now,
         correlation: CorrelationRunner | None = None,
+        confidence: ConfidenceRunner | None = None,
+        exposure: ExposureRunner | None = None,
     ) -> None:
         self._registry = registry
         self._executor = executor
@@ -133,6 +139,8 @@ class InvestigationOrchestrator:
         self._config = config
         self._clock = clock
         self._correlation = correlation
+        self._confidence = confidence
+        self._exposure = exposure
 
     # ------------------------------------------------------------------------------- run
     async def run(
@@ -181,6 +189,7 @@ class InvestigationOrchestrator:
                         "investigation_timeout", seconds=execution.investigation_timeout_seconds
                     )
                 await self._correlate(state)
+                await self._score(state)
             except asyncio.CancelledError:
                 await asyncio.shield(self._finish(state, InvestigationStatus.FAILED))
                 raise
@@ -208,6 +217,31 @@ class InvestigationOrchestrator:
             raise
         except Exception as exc:
             log.error("correlation_failed", error=type(exc).__name__, detail=str(exc))
+
+    async def _score(self, state: _RunState) -> None:
+        """Confidence, then Exposure Score (that order: the score reads the stored confidences).
+        Best effort like the correlation: the findings are already safe, so a failure only
+        costs the score. Needs at least one collector that succeeded: with none, an exposure of
+        0 would only mean "we could not look", not "nothing is exposed"."""
+        if self._confidence is None and self._exposure is None:
+            return
+        if not any(o.status is CollectorRunStatus.SUCCESS for o in state.outcomes):
+            return
+        try:
+            if self._confidence is not None:
+                await self._confidence.run(state.investigation_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.error("confidence_failed", error=type(exc).__name__, detail=str(exc))
+            return
+        try:
+            if self._exposure is not None:
+                await self._exposure.run(state.investigation_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.error("exposure_failed", error=type(exc).__name__, detail=str(exc))
 
     def _schedule(self, state: _RunState, target: Target) -> None:
         group = state.task_group

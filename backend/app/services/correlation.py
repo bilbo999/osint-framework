@@ -25,14 +25,26 @@ from app.domain import entity as dom
 from app.domain.enums import InvestigationStatus, RelationType
 from app.domain.finding import Finding
 from app.domain.records import AuditEvent, Entity, OutboxEvent, Relationship
+from app.repositories.outbox import (
+    OP_DELETE_RELATIONSHIP,
+    OP_UPSERT_ENTITY,
+    OP_UPSERT_RELATIONSHIP,
+    entity_upsert_event,
+    relationship_upsert_event,
+)
 from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 
 log = structlog.get_logger(__name__)
 
 CORRELATION_RUN_ACTION = "correlation.run"
-OP_UPSERT_ENTITY = "upsert_entity"
-OP_UPSERT_RELATIONSHIP = "upsert_relationship"
-OP_DELETE_RELATIONSHIP = "delete_relationship"
+__all__ = [
+    "CORRELATION_RUN_ACTION",
+    "OP_DELETE_RELATIONSHIP",
+    "OP_UPSERT_ENTITY",
+    "OP_UPSERT_RELATIONSHIP",
+    "CorrelationRunner",
+    "CorrelationService",
+]
 
 
 class CorrelationRunner(Protocol):
@@ -148,22 +160,7 @@ class CorrelationService:
                 continue
             else:
                 await uow.entities.update(record)
-            await uow.outbox.add(
-                OutboxEvent(
-                    operation=OP_UPSERT_ENTITY,
-                    aggregate_type="entity",
-                    aggregate_id=record.id,
-                    investigation_id=record.investigation_id,
-                    payload={
-                        "type": record.type.value,
-                        "normalized_value": record.normalized_value,
-                        "display_name": record.display_name,
-                        "confidence": record.confidence,
-                        "is_synthetic": record.is_synthetic,
-                    },
-                    created_at=now,
-                )
-            )
+            await uow.outbox.add(entity_upsert_event(record, now))
             written += 1
         return written
 
@@ -184,7 +181,7 @@ class CorrelationService:
                 continue
             else:
                 await uow.relationships.update(record)
-            await self._outbox_relationship(uow, record, now)
+            await uow.outbox.add(relationship_upsert_event(record, now))
             written += 1
 
         # A POSSIBLY_SAME_AS no longer produced (e.g. a stricter link_threshold) is retracted.
@@ -207,26 +204,6 @@ class CorrelationService:
                 )
                 written += 1
         return written
-
-    @staticmethod
-    async def _outbox_relationship(uow: UnitOfWork, record: Relationship, now: datetime) -> None:
-        await uow.outbox.add(
-            OutboxEvent(
-                operation=OP_UPSERT_RELATIONSHIP,
-                aggregate_type="relationship",
-                aggregate_id=record.id,
-                investigation_id=record.investigation_id,
-                payload={
-                    "type": record.type.value,
-                    "source_entity_id": str(record.source_entity_id),
-                    "target_entity_id": str(record.target_entity_id),
-                    "confidence": record.confidence,
-                    "provenance_kind": record.provenance_kind.value,
-                    "created_by": record.created_by,
-                },
-                created_at=now,
-            )
-        )
 
     # ---------------------------------------------------------------------- conflicts
     @staticmethod

@@ -101,7 +101,7 @@ exposure:
       max_points: 25
       rules:
         - { id: credential.breach, finding_types: [breach_exposure], points: 8, max_occurrences: 4,
-            explanation: "The account appears in a publicly reported breach." }
+            explanation: "The account appears in a publicly reported breach. Old breaches also count in historical exposure: this double counting is intentional." }
     social:
       label: Social Exposure
       description: Public accounts and profiles on online services.
@@ -133,7 +133,7 @@ exposure:
             explanation: "Historical certificates in CT logs reveal past infrastructure." }
         - { id: historical.old_breach, finding_types: [breach_exposure], points: 1, max_occurrences: 5,
             metadata_equals: { older_than_5_years: true },
-            explanation: "Old breach records remain publicly listed." }
+            explanation: "Old breach records remain publicly listed (same breach as in credential exposure: double counting is intentional)." }
     correlation:
       label: Correlation Exposure
       description: How easily separate identifiers can be linked together.

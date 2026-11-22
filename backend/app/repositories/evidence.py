@@ -9,7 +9,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
-from app.domain.evidence import Evidence
+from app.domain.evidence import Evidence, EvidenceKind
 from app.models import EvidenceRow
 from app.repositories.base import BaseRepository
 from app.repositories.mappers import evidence_to_domain, evidence_to_row
@@ -45,6 +45,15 @@ class EvidenceRepository(BaseRepository):
             sa.select(EvidenceRow.id).where(EvidenceRow.id.in_(list(ids)))
         )
         return set(result)
+
+    async def kinds_by_ids(self, ids: Collection[UUID]) -> dict[UUID, EvidenceKind]:
+        """Kind of each stored evidence (what the confidence's evidence_quality needs)."""
+        if not ids:
+            return {}
+        result = await self._session.execute(
+            sa.select(EvidenceRow.id, EvidenceRow.kind).where(EvidenceRow.id.in_(list(ids)))
+        )
+        return {row.id: row.kind for row in result}
 
     async def list_by_investigation(
         self, investigation_id: UUID, *, limit: int = 100, offset: int = 0

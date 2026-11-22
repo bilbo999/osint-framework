@@ -326,6 +326,62 @@ Neo4j parado (503, `graph: fail`).
 - Riesgo: `neighbors` usa caminos de longitud variable (sin APOC); en hubs muy densos con `max_expand_depth` alto el
   coste crece. Con el valor por defecto (3) es aceptable.
 
+### ADR-021 — Fase 7: Exposure Score + Confidence (decisiones de implementación y desviaciones)
+(1) *Orden y fallos.* Tras la correlación el orquestador ejecuta `ConfidenceService` y después `ExposureService`; si la
+confidence falla no se calcula el exposure (saldría de confidences provisionales) y ningún fallo cambia el estado de la
+investigación. Se puntúa si **al menos un collector terminó en SUCCESS** (aunque no devolviera findings: exposure 0 = "no
+hay nada público"); sin ningún SUCCESS no hay `Score` (un 0 solo significaría "no pudimos mirar"). Un fallo de la
+correlación no impide puntuar (sin corroboraciones ni relaciones).
+(2) *Corroboración.* `fuentes_independientes = 1 + fuentes distintas` de `Entity.corroborated_by` (lo que persistió la
+Fase 5); lo que el usuario tecleó (`user_seed`) nunca cuenta como fuente independiente, ni en findings ni en relaciones.
+(3) *Relaciones y entidades.* `for_relationship` agrega los findings de soporte con las mismas 5 claves: fiabilidad,
+calidad de evidencia y frescura = **media**; corroboración = fuentes distintas no-seed; `entity_match` = score de ER
+(`metadata.match_score.score`) para CORRELATED/INFERRED (0 si falta) y 1.0 para las declaradas. Sin findings de soporte
+solo quedan los valores `default` de las tablas. El desglose se guarda en `relationship.metadata.confidence_factors`. La
+confidence de cada entidad es el máximo de la de sus findings (lo que la Fase 5 dejó como provisional). Cada cambio
+encola su evento de outbox (el grafo lo relee). Un `CorrelationService.run` posterior reescribe la confidence de la
+relación con su valor provisional hasta el siguiente cálculo: el orden fijo del orquestador lo deja siempre coherente.
+(4) *Exposure.* `contribución = points × confidence × multiplicador`, ordenadas por (-puntos, id) para que el resultado no
+dependa del orden de entrada; `capped = raw_points >= max_points`; nada se redondea (Σ contribuciones == `raw_points` exacto).
+Los findings `user_seed` y las relaciones apoyadas **solo** en seeds no puntúan. `Score.is_synthetic` = algún finding de
+entrada es sintético. `Score.confidence` (columna obligatoria 0..1) = media de la confidence de lo que contribuye (0 si
+nada); es informativa y nunca sustituye al exposure.
+(5) *Persistencia.* `scores` (+ `breakdown` JSON con el resumen por categoría) y la nueva tabla `score_contributions`
+(`position` conserva el orden; FK a finding/relación con `ON DELETE SET NULL` para que retractar una relación no borre el
+histórico). Cada cálculo inserta un `Score` nuevo; `latest_exposure` devuelve el último. `findings.confidence_factors` y
+`findings.severity` se escriben en lote (`FindingRepository.update_scoring`) y se leen con `list_scoring`.
+(6) *Reproducibilidad.* Los tests golden usan una copia congelada del YAML (`tests/unit/scoring/golden/scoring.yaml`) para
+que afinar `config/scoring.yaml` no rompa los valores calculados a mano; otro test edita un peso en una copia temporal del
+YAML y comprueba que cambian el total y el `scoring_hash`. El factor de frescura usa `math.exp2(-edad/semivida)`
+(equivale a `0.5 ** (edad/semivida)`; evita literales numéricos en `app/scoring`).
+(7) *Verificación con PostgreSQL real (2026-11-22).* Migración 0003 con `alembic check` sin deriva, ida y vuelta
+`0003 ↔ 0002`, y ciclo completo confidence + exposure con JSONB (2 tests de integración nuevos; los de migraciones y
+correlación de fases previas siguen verdes).
+
+**Desviaciones respecto a `phase-07.md`** (las marcadas ⚠ contradicen directamente lo planeado):
+- ⚠ La fase da por hecha la tabla `score_contributions` "de la Fase 2", pero **no existía** (solo `scores` y las columnas
+  `findings.confidence_factors/severity`). Se añadieron el modelo `ScoreContributionRow` y la migración `0003`.
+- ⚠ Firmas ampliadas respecto a las de la fase (compatibles, con valores por defecto): `ExposureScore` gana `id` (para
+  enlazar contribuciones) y `confidence`; `ExposureCalculator(cfg, scoring_version=1)` (el modelo exige `scoring_version`
+  y `ExposureConfig` no la tiene; el servicio pasa la real); `for_relationship(..., evidence_kinds=None)` (sin él la
+  calidad de evidencia de una relación no es calculable: la firma de la fase no recibe las evidencias).
+- ⚠ La fase pone `ConfidenceService`/`ExposureService` en `app/scoring/`, pero necesitan `InvestigationNotFound/ClosedError`
+  de `app/services/errors.py`: `scoring` importa hacia arriba (contra el orden de capas de CLAUDE.md). Solo importa un
+  módulo de excepciones; mover los servicios a `app/services/` o las excepciones a `domain` queda como decisión abierta.
+- ⚠ Alcance añadido: la fase no menciona recalcular **entidades** ni relaciones en el grafo; se recalculan y encolan al
+  outbox (ver 3). Se extrajeron `entity_upsert_event`/`relationship_upsert_event` a `app/repositories/outbox.py` y
+  `services/correlation.py` los reutiliza (mismos nombres `OP_*` reexportados; el test de sincronía con el grafo sigue igual).
+- `config/scoring.yaml`: solo cambian las `explanation` de `credential.breach` y `historical.old_breach` (el doble conteo
+  intencionado, como pide la fase); por tanto cambia su `scoring_hash`. Ningún peso ni umbral.
+- Nuevos: `Finding.is_user_seed` + `USER_SEED_ORIGIN` en el dominio (`seed_pivot` mantiene su constante propia),
+  `EvidenceRepository.kinds_by_ids`, `ScoreRepository.add_exposure/get_exposure/latest_exposure`, `FindingScoring`.
+- Riesgos: (a) el exposure **no deduplica**: dos fuentes que reportan el mismo email, o una investigación relanzada
+  (los findings se acumulan por ejecución desde la Fase 3), suman cada una hasta `max_occurrences` y la saturación por
+  categoría es el único freno; deduplicar por (tipo, valor, target) exigiría decidir cuándo dos hallazgos son "la misma
+  exposición" (p. ej. la misma brecha en dos cuentas sí cuenta dos veces). (b) `ScoreRepository.latest` desempata por `id`
+  si dos scores comparten `created_at` (solo ocurre con reloj congelado). (c) Ningún analyzer emite aún findings
+  INFERRED/CORRELATED; su `entity_match` está implementado y probado, pero solo se ejercita en tests.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

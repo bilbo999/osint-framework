@@ -1,0 +1,39 @@
+# Hand-calculated exposure cases against golden/scoring.yaml.
+# contribution = rule points * finding.confidence * provenance multiplier
+cases:
+  - name: mixed_investigation
+    findings:
+      # contact.email: 4 points, best 3 occurrences: 3.6 + 3.2 + 2.8 (the .6 email is dropped)
+      - { type: email, value: a@example.com, confidence: 0.9 }
+      - { type: email, value: b@example.com, confidence: 0.8 }
+      - { type: email, value: c@example.com, confidence: 0.7 }
+      - { type: email, value: d@example.com, confidence: 0.6 }
+      # contact.phone: 6 * .5 * .9 (DERIVED) = 2.7; the second phone is below min_confidence
+      - { type: phone, value: "+1 555 0100", confidence: 0.5, kind: DERIVED }
+      - { type: phone, value: "+1 555 0101", confidence: 0.1 }
+      # identity.person_name: max_occurrences 1 => 6 * .9 = 5.4; the seed typed by the user
+      # (conf 1.0, which would win with 6.0) never scores
+      - { type: person_name, value: Jane Roe, confidence: 0.9 }
+      - { type: person_name, value: Jane Seed, confidence: 1.0, seed: true }
+      # credential.breach: 4 x 8 = 32 -> saturates at 25; two old ones also feed historical (2 x 1)
+      - { type: breach_exposure, value: breach-1, confidence: 1.0, metadata: { older_than_5_years: true } }
+      - { type: breach_exposure, value: breach-2, confidence: 1.0, metadata: { older_than_5_years: true } }
+      - { type: breach_exposure, value: breach-3, confidence: 1.0, metadata: { older_than_5_years: false } }
+      - { type: breach_exposure, value: breach-4, confidence: 1.0 }
+      # social.account: 2 x (3 * .6) = 3.6
+      - { type: account_presence, value: "github:jroe", confidence: 0.6 }
+      - { type: account_presence, value: "gitlab:jroe", confidence: 0.6 }
+      # infrastructure: dmarc none 2 * .5 = 1.0 (reject does not match)
+      - { type: dmarc_policy, value: dmarc-none, confidence: 0.5, metadata: { policy: none } }
+      - { type: dmarc_policy, value: dmarc-reject, confidence: 1.0, metadata: { policy: reject } }
+    # plus 12 subdomains x (.5 * .8 = .4): the best 10 => 4.0, so infrastructure raw = 5.0
+    subdomains: { count: 12, confidence: 0.8 }
+    expected:
+      identity:       { raw: 5.4,  score: 5.4,  capped: false }
+      contact:        { raw: 12.3, score: 12.3, capped: false }
+      credential:     { raw: 32.0, score: 25.0, capped: true }
+      social:         { raw: 3.6,  score: 3.6,  capped: false }
+      infrastructure: { raw: 5.0,  score: 5.0,  capped: false }
+      historical:     { raw: 2.0,  score: 2.0,  capped: false }
+      correlation:    { raw: 0.0,  score: 0.0,  capped: false }
+      total: 53.3

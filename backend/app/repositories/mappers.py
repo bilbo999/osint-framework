@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from app.domain.entity import Conflict, RelationshipEvidence
 from app.domain.evidence import Evidence
@@ -23,6 +23,7 @@ from app.domain.records import (
     Report,
     Score,
 )
+from app.domain.score import CategoryScore, Contribution, ExposureScore
 from app.domain.source import Source
 from app.domain.target import Target, TargetSeeds
 from app.models import (
@@ -36,6 +37,7 @@ from app.models import (
     OutboxRow,
     RelationshipRow,
     ReportRow,
+    ScoreContributionRow,
     ScoreRow,
     SourceRow,
     TargetRow,
@@ -350,6 +352,74 @@ def score_to_domain(row: ScoreRow) -> Score:
         breakdown=row.breakdown,
         config_sha256=row.config_sha256,
         created_at=row.created_at,
+    )
+
+
+def exposure_to_rows(score: ExposureScore) -> tuple[ScoreRow, list[ScoreContributionRow]]:
+    """A `scores` row (totals + per-category summary) and one row per contribution."""
+    breakdown: dict[str, Any] = {
+        "total_max": score.total_max,
+        "scoring_version": score.scoring_version,
+        "is_synthetic": score.is_synthetic,
+        "categories": [
+            c.model_dump(mode="json", exclude={"contributions"}) for c in score.categories
+        ],
+    }
+    row = ScoreRow(
+        id=score.id,
+        investigation_id=score.investigation_id,
+        exposure=score.total,
+        confidence=score.confidence,
+        breakdown=breakdown,
+        config_sha256=score.scoring_hash,
+        created_at=score.computed_at,
+    )
+    contributions = [
+        ScoreContributionRow(
+            id=uuid5(score.id, f"contribution|{position}"),
+            score_id=score.id,
+            position=position,
+            category=c.category,
+            rule_id=c.rule_id,
+            finding_id=c.finding_id,
+            relationship_id=c.relationship_id,
+            points=c.points,
+            explanation=c.explanation,
+        )
+        for position, c in enumerate(score.contributions)
+    ]
+    return row, contributions
+
+
+def exposure_to_domain(row: ScoreRow, contributions: list[ScoreContributionRow]) -> ExposureScore:
+    by_category: dict[str, list[Contribution]] = {}
+    for c in sorted(contributions, key=lambda item: item.position):
+        by_category.setdefault(c.category, []).append(
+            Contribution(
+                category=c.category,
+                rule_id=c.rule_id,
+                finding_id=c.finding_id,
+                relationship_id=c.relationship_id,
+                points=c.points,
+                explanation=c.explanation,
+            )
+        )
+    breakdown = row.breakdown
+    categories = [
+        CategoryScore(**item, contributions=by_category.get(item["name"], []))
+        for item in breakdown["categories"]
+    ]
+    return ExposureScore(
+        id=row.id,
+        investigation_id=row.investigation_id,
+        total=row.exposure,
+        total_max=breakdown["total_max"],
+        categories=categories,
+        scoring_hash=row.config_sha256 or "",
+        scoring_version=breakdown["scoring_version"],
+        computed_at=row.created_at,
+        is_synthetic=breakdown["is_synthetic"],
+        confidence=row.confidence,
     )
 
 

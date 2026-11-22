@@ -7,10 +7,51 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
-from app.domain.records import OutboxEvent
+from app.domain.records import Entity, OutboxEvent, Relationship
 from app.models import OutboxRow
 from app.repositories.base import BaseRepository
 from app.repositories.mappers import outbox_to_domain, outbox_to_row
+
+# Operation names the graph sync understands (kept equal to app.graph.sync by a unit test).
+OP_UPSERT_ENTITY = "upsert_entity"
+OP_UPSERT_RELATIONSHIP = "upsert_relationship"
+OP_DELETE_RELATIONSHIP = "delete_relationship"
+
+
+def entity_upsert_event(record: Entity, now: datetime) -> OutboxEvent:
+    """The event that makes the graph re-read `record` (written in the same transaction)."""
+    return OutboxEvent(
+        operation=OP_UPSERT_ENTITY,
+        aggregate_type="entity",
+        aggregate_id=record.id,
+        investigation_id=record.investigation_id,
+        payload={
+            "type": record.type.value,
+            "normalized_value": record.normalized_value,
+            "display_name": record.display_name,
+            "confidence": record.confidence,
+            "is_synthetic": record.is_synthetic,
+        },
+        created_at=now,
+    )
+
+
+def relationship_upsert_event(record: Relationship, now: datetime) -> OutboxEvent:
+    return OutboxEvent(
+        operation=OP_UPSERT_RELATIONSHIP,
+        aggregate_type="relationship",
+        aggregate_id=record.id,
+        investigation_id=record.investigation_id,
+        payload={
+            "type": record.type.value,
+            "source_entity_id": str(record.source_entity_id),
+            "target_entity_id": str(record.target_entity_id),
+            "confidence": record.confidence,
+            "provenance_kind": record.provenance_kind.value,
+            "created_by": record.created_by,
+        },
+        created_at=now,
+    )
 
 
 class OutboxRepository(BaseRepository):

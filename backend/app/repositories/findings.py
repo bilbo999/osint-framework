@@ -10,6 +10,7 @@ import sqlalchemy as sa
 
 from app.domain.enums import FindingType
 from app.domain.finding import Finding
+from app.domain.score import ConfidenceBreakdown, FindingScoring
 from app.models import FindingRow
 from app.repositories.base import BaseRepository
 from app.repositories.mappers import finding_to_domain, finding_to_row
@@ -61,3 +62,46 @@ class FindingRepository(BaseRepository):
             .where(FindingRow.investigation_id == investigation_id)
         )
         return int(result or 0)
+
+    async def update_scoring(self, scorings: Sequence[FindingScoring]) -> None:
+        """Store the Phase 7 results (confidence, its breakdown and severity) of many findings."""
+        if not scorings:
+            return
+        await self._session.execute(
+            sa.update(FindingRow),
+            [
+                {
+                    "id": s.finding_id,
+                    "confidence": s.confidence,
+                    "confidence_factors": (
+                        s.breakdown.model_dump(mode="json") if s.breakdown else None
+                    ),
+                    "severity": s.severity,
+                }
+                for s in scorings
+            ],
+        )
+
+    async def list_scoring(self, investigation_id: UUID) -> dict[UUID, FindingScoring]:
+        """Confidence, breakdown and severity per finding of the investigation."""
+        result = await self._session.execute(
+            sa.select(
+                FindingRow.id,
+                FindingRow.confidence,
+                FindingRow.confidence_factors,
+                FindingRow.severity,
+            ).where(FindingRow.investigation_id == investigation_id)
+        )
+        return {
+            row.id: FindingScoring(
+                finding_id=row.id,
+                confidence=row.confidence,
+                breakdown=(
+                    ConfidenceBreakdown.model_validate(row.confidence_factors)
+                    if row.confidence_factors
+                    else None
+                ),
+                severity=row.severity,
+            )
+            for row in result
+        }

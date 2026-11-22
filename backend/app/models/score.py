@@ -1,4 +1,4 @@
-"""scores table (computed in Phase 7)."""
+"""scores and score_contributions tables (Phase 7)."""
 
 from __future__ import annotations
 
@@ -29,4 +29,33 @@ class ScoreRow(Base):
     __table_args__ = (
         sa.CheckConstraint("exposure >= 0 AND exposure <= 100", name="exposure_range"),
         sa.CheckConstraint("confidence >= 0 AND confidence <= 1", name="confidence_range"),
+    )
+
+
+class ScoreContributionRow(Base):
+    """One clickable component of a Score: the finding or relationship that added `points`."""
+
+    __tablename__ = "score_contributions"
+
+    id: Mapped[UUID] = mapped_column(sa.Uuid, primary_key=True)
+    score_id: Mapped[UUID] = mapped_column(
+        sa.ForeignKey("scores.id", ondelete="CASCADE"), index=True
+    )
+    #: Order inside the score (category, rule, best contribution first), so reads are stable.
+    position: Mapped[int] = mapped_column(sa.Integer)
+    category: Mapped[str] = mapped_column(sa.String(32))
+    rule_id: Mapped[str] = mapped_column(sa.String(64))
+    # SET NULL: a retracted relationship must not erase the historical score that used it.
+    finding_id: Mapped[UUID | None] = mapped_column(
+        sa.ForeignKey("findings.id", ondelete="SET NULL"), index=True
+    )
+    relationship_id: Mapped[UUID | None] = mapped_column(
+        sa.ForeignKey("relationships.id", ondelete="SET NULL")
+    )
+    points: Mapped[float] = mapped_column(sa.Float)
+    explanation: Mapped[str] = mapped_column(sa.Text)
+
+    __table_args__ = (
+        sa.CheckConstraint("points >= 0", name="points_non_negative"),
+        sa.CheckConstraint("finding_id IS NULL OR relationship_id IS NULL", name="single_subject"),
     )

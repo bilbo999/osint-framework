@@ -10,7 +10,7 @@ from app.models.investigation import InvestigationRow
 from app.models.outbox import OutboxRow
 from app.models.relationship import RelationshipRow
 from app.models.report import ReportRow
-from app.models.score import ScoreRow
+from app.models.score import ScoreContributionRow, ScoreRow
 from app.models.source import SourceRow
 from app.models.target import TargetRow
 
@@ -25,6 +25,7 @@ __all__ = [
     "OutboxRow",
     "RelationshipRow",
     "ReportRow",
+    "ScoreContributionRow",
     "ScoreRow",
     "SourceRow",
     "TargetRow",

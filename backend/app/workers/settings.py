@@ -28,6 +28,8 @@ from app.db.uow import UnitOfWork
 from app.graph.driver import close_driver, create_driver_if_configured
 from app.graph.store import Neo4jGraphStore
 from app.graph.sync import GraphSyncService
+from app.scoring.confidence import ConfidenceService
+from app.scoring.exposure import ExposureService
 from app.services.correlation import CorrelationService
 from app.services.orchestrator import InvestigationOrchestrator
 from app.services.persistence import FindingPersister
@@ -69,6 +71,8 @@ async def startup(ctx: dict[str, Any]) -> None:
         deps_factory=deps_factory,
         config=config,
         correlation=CorrelationService(uow_factory, config.settings.entity_resolution),
+        confidence=ConfidenceService(uow_factory, config.scoring),
+        exposure=ExposureService(uow_factory, config.scoring, config.scoring_hash),
     )
     log.info("worker_started", collectors=registry.names())
 

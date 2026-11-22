@@ -27,6 +27,9 @@ from app.domain.source import Slug
 
 FindingText = Annotated[str, StringConstraints(min_length=1, max_length=4096)]
 
+#: `metadata["origin"]` of findings that merely echo what the USER typed as a seed (Phase 4b).
+USER_SEED_ORIGIN = "user_seed"
+
 #: Metadata keys containing any of these substrings are rejected (no secrets in findings).
 FORBIDDEN_METADATA_KEY_PARTS: tuple[str, ...] = (
     "password",
@@ -148,6 +151,11 @@ class Finding(BaseModel):
             lowered = key.lower().replace("-", "_").replace(" ", "_")
             if any(part in lowered for part in FORBIDDEN_METADATA_KEY_PARTS):
                 raise ValueError(f"metadata key {key!r} looks like a secret")
+
+    @property
+    def is_user_seed(self) -> bool:
+        """True for findings that only restate a user-supplied seed (not discovered exposure)."""
+        return self.metadata.get("origin") == USER_SEED_ORIGIN
 
     @property
     def is_fact(self) -> bool:
