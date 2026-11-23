@@ -20,7 +20,7 @@ import httpx
 
 from app.analyzers.normalizers import normalize_url
 from app.collectors.base import Collector
-from app.collectors.builtin._support import dumps, http_client_of, network_guard_of, option_int
+from app.collectors.builtin._support import dumps, http_client_of, network_guard_of, required_int
 from app.collectors.builtin.sources import HTTP_PUBLIC
 from app.collectors.errors import TargetInputError
 from app.collectors.http import (
@@ -52,8 +52,8 @@ class HttpTechnologiesCollector(Collector):
     data_types: ClassVar[frozenset[FindingType]] = frozenset({FindingType.TECHNOLOGY})
 
     async def collect(self, target: Target) -> list[Finding]:
-        max_redirects = option_int(self.config.options, "max_redirects", 3)
-        max_bytes = option_int(self.config.options, "max_body_bytes", 64 * 1024)
+        max_redirects = required_int(self.config.options, "max_redirects")
+        max_bytes = required_int(self.config.options, "max_body_bytes")
         client = http_client_of(self.deps)
         url = normalize_url(target.value).value
         response, final_url = await self._fetch(

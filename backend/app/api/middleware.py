@@ -115,22 +115,41 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if is_login_path(request, self._api_prefix):
             key, limit = f"login:{_client_ip(request)}", self._security.login_rate_limit_per_minute
         else:
+            if self._credential(request):
+                # Whoever presents a credential is counted by it, but the credential is not yet
+                # known to be valid: an unauthenticated client that sends a different random
+                # cookie every time would get a fresh budget (and a fresh table entry) each time.
+                # Its address has a budget of its own across all of them.
+                by_ip = await limiter.hit(
+                    f"api-ip:{_client_ip(request)}",
+                    self._security.api_ip_rate_limit_per_minute,
+                    RATE_LIMIT_WINDOW_SECONDS,
+                )
+                if not by_ip.allowed:
+                    return self._refused(request, by_ip.retry_after_seconds)
             key, limit = f"api:{self._principal(request)}", self._security.api_rate_limit_per_minute
         decision = await limiter.hit(key, limit, RATE_LIMIT_WINDOW_SECONDS)
         if not decision.allowed:
-            return problem_response(
-                request,
-                429,
-                detail="Rate limit exceeded; retry later.",
-                slug="rate-limited",
-                headers={"Retry-After": str(decision.retry_after_seconds)},
-            )
+            return self._refused(request, decision.retry_after_seconds)
         return await call_next(request)
+
+    @staticmethod
+    def _refused(request: Request, retry_after_seconds: int) -> Response:
+        return problem_response(
+            request,
+            429,
+            detail="Rate limit exceeded; retry later.",
+            slug="rate-limited",
+            headers={"Retry-After": str(retry_after_seconds)},
+        )
+
+    def _credential(self, request: Request) -> str | None:
+        return _bearer(request) or request.cookies.get(self._security.session_cookie_name)
 
     def _principal(self, request: Request) -> str:
         """Who is counted: the bearer token, else the session cookie, else the client IP.
         Only a digest is kept, so credentials never reach Redis keys."""
-        credential = _bearer(request) or request.cookies.get(self._security.session_cookie_name)
+        credential = self._credential(request)
         if credential:
             return "c:" + hashlib.sha256(credential.encode()).hexdigest()[:32]
         return "ip:" + _client_ip(request)
@@ -139,7 +158,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 def _limiter(request: Request) -> ApiRateLimiter:
     limiter: ApiRateLimiter | None = getattr(request.app.state, "rate_limiter", None)
     if limiter is None:
-        limiter = InMemoryApiRateLimiter()
+        limiter = InMemoryApiRateLimiter(
+            request.app.state.config.settings.security.api_rate_limit_max_tracked_keys
+        )
         request.app.state.rate_limiter = limiter
     return limiter
 

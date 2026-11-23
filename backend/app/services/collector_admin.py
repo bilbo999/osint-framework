@@ -24,13 +24,13 @@ from app.core.security import decrypt_secret, encrypt_secret, last_chars
 from app.db.uow import UnitOfWork
 from app.domain.auth import CollectorOverrideRecord, CollectorSecretRecord
 from app.domain.enums import TargetType
-from app.domain.records import AuditEvent
-from app.schemas.collector import ApiKeyStatus, CollectorRead, CollectorUpdate
-from app.services.errors import (
+from app.domain.errors import (
     FeatureUnavailableError,
     ResourceNotFoundError,
     ServiceValidationError,
 )
+from app.domain.records import AuditEvent
+from app.schemas.collector import ApiKeyStatus, CollectorRead, CollectorUpdate
 from app.services.orchestrator import CollectorRuntime
 
 COLLECTOR_UPDATED = "collector.updated"

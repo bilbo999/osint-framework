@@ -128,7 +128,7 @@ async def test_login_and_user_constraints_on_postgres(pg_api: Api) -> None:
         f"{API}/auth/login", json={"email": "VIEWER@example.com", "password": PASSWORD}
     )
     assert ok.status_code == 200
-    from app.services.errors import UserExistsError
+    from app.domain.errors import UserExistsError
 
     with pytest.raises(UserExistsError):
         await api.users.create("viewer@example.com", PASSWORD, Role.ADMIN)

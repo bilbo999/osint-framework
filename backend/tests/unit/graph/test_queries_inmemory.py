@@ -227,6 +227,35 @@ async def test_delete_relationships_and_investigation(
     assert empty.edges == []
 
 
+async def test_delete_entities_removes_the_nodes_and_their_edges_only(
+    graph_store: GraphStore, sample: Sample
+) -> None:
+    """M4: an entity nothing produces any more leaves the graph with every edge attached to it."""
+    inv = sample.investigation_id
+    before = await graph_store.subgraph(inv, None, 0.0, BIG)
+    touching = [e for e in before.edges if sample.domain.id in (e.source, e.target)]
+    assert touching  # the domain has edges, otherwise the test proves nothing
+
+    await graph_store.delete_entities(inv, [sample.domain.id])
+    await graph_store.delete_entities(inv, [])  # no-op
+    await graph_store.delete_entities(inv, [uuid4()])  # unknown id: no-op
+
+    after = await graph_store.subgraph(inv, None, 0.0, BIG)
+    assert ids(after) == ids(before) - {sample.domain.id}
+    assert len(after.edges) == len(before.edges) - len(touching)
+    assert all(sample.domain.id not in (e.source, e.target) for e in after.edges)
+
+
+async def test_delete_entities_never_touches_another_investigation(
+    graph_store: GraphStore, sample: Sample
+) -> None:
+    other = uuid4()
+    await graph_store.delete_entities(other, [sample.domain.id])  # right id, wrong investigation
+    assert sample.domain.id in ids(
+        await graph_store.subgraph(sample.investigation_id, None, 0.0, BIG)
+    )
+
+
 async def test_node_properties_are_projected(graph_store: GraphStore, sample: Sample) -> None:
     sub = await graph_store.subgraph(sample.investigation_id, {EntityType.DOMAIN}, 0.0, BIG)
     (node,) = sub.nodes

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 from uuid import UUID, uuid4
 
 import structlog
@@ -12,16 +13,16 @@ from pydantic import JsonValue
 from app.core.config import ExecutionSection
 from app.db.uow import UnitOfWork
 from app.domain.enums import InvestigationStatus, TargetType
-from app.domain.records import AuditEvent, Investigation, OutboxEvent
-from app.domain.target import Target
-from app.schemas.investigation import InvestigationRead, TargetCreate
-from app.services.errors import (
+from app.domain.errors import (
     InvestigationBusyError,
     InvestigationClosedError,
     InvestigationNotFoundError,
     NothingToRunError,
     UnknownCollectorError,
 )
+from app.domain.records import AuditEvent, Investigation, OutboxEvent
+from app.domain.target import Target
+from app.schemas.investigation import InvestigationRead, TargetCreate
 from app.services.progress import SCAN_REQUESTED_ACTION
 from app.services.queue import JobQueue
 
@@ -35,6 +36,24 @@ _BUSY = {InvestigationStatus.QUEUED, InvestigationStatus.RUNNING}
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class Reanalysis(Protocol):
+    """Recomputes entities, relationships, confidences and score from the stored findings."""
+
+    async def run(self, investigation_id: UUID) -> bool: ...
+
+
+def _subtree(root_id: UUID, targets: Sequence[Target]) -> list[UUID]:
+    """The target and every pivot descendant (a child is only ever created under one parent)."""
+    children: dict[UUID, list[UUID]] = {}
+    for t in targets:
+        if t.parent_target_id is not None:
+            children.setdefault(t.parent_target_id, []).append(t.id)
+    found: list[UUID] = [root_id]
+    for current in found:  # grows while iterating: breadth-first
+        found.extend(children.get(current, []))
+    return found
 
 
 def stale_after_of(execution: ExecutionSection) -> timedelta:
@@ -54,12 +73,15 @@ class InvestigationService:
         uow_factory: Callable[[], UnitOfWork],
         clock: Callable[[], datetime] = _utc_now,
         stale_after: timedelta | None = None,
+        analysis: Reanalysis | None = None,
     ) -> None:
         """`stale_after` (see `stale_after_of`) enables the recovery of runs whose worker died;
-        None keeps a RUNNING investigation busy forever."""
+        None keeps a RUNNING investigation busy forever. `analysis` recomputes the derived data
+        after a target is removed (None: left for the next run)."""
         self._uow_factory = uow_factory
         self._clock = clock
         self._stale_after = stale_after
+        self._analysis = analysis
 
     async def create(
         self,
@@ -143,9 +165,19 @@ class InvestigationService:
     async def remove_target(
         self, investigation_id: UUID, target_id: UUID, *, actor: str = SYSTEM_ACTOR
     ) -> None:
+        """Remove the target AND what came from it (ADR-027): its pivot children, their runs,
+        findings and the evidence only they used. The entities, relationships, confidences and
+        Exposure Score derived from them are then recomputed, so nothing of a removed target keeps
+        scoring or showing up. Refused with 409 while a run is in progress."""
         async with self._uow_factory() as uow:
-            await self._get_open(uow, investigation_id)
-            await uow.targets.delete(target_id)
+            investigation = await self._get_open(uow, investigation_id)
+            if await self._is_busy(uow, investigation):
+                raise InvestigationBusyError(investigation_id)
+            targets = await uow.targets.list_by_investigation(investigation_id)
+            removed = _subtree(target_id, targets)
+            findings, evidence_ids = await uow.findings.delete_by_targets(removed)
+            evidence = await uow.evidence.delete_unreferenced(evidence_ids)
+            await uow.targets.delete_many(removed)
             await self._audit(
                 uow,
                 "target.removed",
@@ -153,13 +185,31 @@ class InvestigationService:
                 actor=actor,
                 entity_type="target",
                 entity_id=target_id,
+                details={
+                    "targets": len(removed),
+                    "findings": findings,
+                    "evidence": evidence,
+                },
             )
             await uow.commit()
+        if (
+            findings
+            and self._analysis is not None
+            and not await self._analysis.run(investigation_id)
+        ):
+            log.error("target_removal_analysis_incomplete")
 
     async def duplicate(
-        self, investigation_id: UUID, new_name: str, *, actor: str = SYSTEM_ACTOR
+        self,
+        investigation_id: UUID,
+        new_name: str,
+        *,
+        owner_id: UUID | None = None,
+        actor: str = SYSTEM_ACTOR,
     ) -> InvestigationRead:
-        """Copy the investigation and its targets (new ids). Findings are NOT copied."""
+        """Copy the investigation and its targets (new ids). Findings are NOT copied. The copy
+        belongs to `owner_id` (whoever asks for it), not to the owner of the original: an admin
+        who duplicates an analyst's case must not hand the copy back to the analyst."""
         now = self._clock()
         async with self._uow_factory() as uow:
             source = await self._get(uow, investigation_id)
@@ -167,7 +217,7 @@ class InvestigationService:
                 name=new_name,
                 description=source.description,
                 is_synthetic=source.is_synthetic,
-                owner_id=source.owner_id,
+                owner_id=owner_id,
                 created_at=now,
                 updated_at=now,
             )

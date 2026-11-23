@@ -13,17 +13,18 @@ from app.collectors.resilience import CollectorOutcome
 from app.core.config import EvidenceSection
 from app.db.uow import UnitOfWork
 from app.domain.enums import InvestigationStatus
-from app.domain.evidence import Evidence
-from app.domain.records import CollectorRun
-from app.domain.source import Source
-from app.services.errors import (
+from app.domain.errors import (
     InvestigationClosedError,
     InvestigationNotFoundError,
     MissingEvidenceError,
+    MissingFindingError,
     MissingSourceError,
     PersistenceError,
     TargetNotFoundError,
 )
+from app.domain.evidence import Evidence
+from app.domain.records import CollectorRun
+from app.domain.source import Source
 
 #: Collector error messages are already sanitized; this only bounds the stored size.
 MAX_ERROR_CHARS = 2000
@@ -80,6 +81,20 @@ class FindingPersister:
                 raise MissingEvidenceError(
                     f"findings reference unknown evidence: {sorted(str(m) for m in missing)}"
                 )
+
+            # Provenance must lead somewhere: what a finding derives from is in this batch or
+            # already stored in the same investigation (never another investigation's data).
+            in_batch = {f.id for f in outcome.findings}
+            derived = {d for f in outcome.findings for d in f.derived_from} - in_batch
+            if derived:
+                missing_findings = derived - await uow.findings.existing_ids(
+                    investigation.id, derived
+                )
+                if missing_findings:
+                    raise MissingFindingError(
+                        f"findings derive from unknown findings: "
+                        f"{sorted(str(m) for m in missing_findings)}"
+                    )
 
             # Every source referenced must be provided or already known.
             needed = {f.source for f in outcome.findings} | {e.source for e in attached.values()}

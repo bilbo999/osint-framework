@@ -25,9 +25,11 @@ from app.core.config import EntityResolutionSection
 from app.db.uow import UnitOfWork
 from app.domain import entity as dom
 from app.domain.enums import InvestigationStatus, RelationType
+from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.finding import Finding
 from app.domain.records import AuditEvent, Entity, OutboxEvent, Relationship
 from app.repositories.outbox import (
+    OP_DELETE_ENTITY,
     OP_DELETE_RELATIONSHIP,
     OP_UPSERT_ENTITY,
     OP_UPSERT_RELATIONSHIP,
@@ -35,13 +37,13 @@ from app.repositories.outbox import (
     relationship_upsert_event,
 )
 from app.scoring.confidence import CONFIDENCE_FACTORS_KEY
-from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 
 log = structlog.get_logger(__name__)
 
 CORRELATION_RUN_ACTION = "correlation.run"
 __all__ = [
     "CORRELATION_RUN_ACTION",
+    "OP_DELETE_ENTITY",
     "OP_DELETE_RELATIONSHIP",
     "OP_UPSERT_ENTITY",
     "OP_UPSERT_RELATIONSHIP",
@@ -162,6 +164,22 @@ class CorrelationService:
             else:
                 await uow.entities.update(record)
             await uow.outbox.add(entity_upsert_event(record, now))
+            written += 1
+
+        # An entity no finding produces any more (its target was removed) is retracted, with its
+        # relationships (database cascade); the graph is told with the same outbox mechanism.
+        fresh = {e.id for e in resolution.entities}
+        for entity_id in sorted(stored.keys() - fresh, key=str):
+            await uow.entities.delete(entity_id)
+            await uow.outbox.add(
+                OutboxEvent(
+                    operation=OP_DELETE_ENTITY,
+                    aggregate_type="entity",
+                    aggregate_id=entity_id,
+                    investigation_id=investigation_id,
+                    created_at=now,
+                )
+            )
             written += 1
         return written
 

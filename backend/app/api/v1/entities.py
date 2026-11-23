@@ -9,9 +9,9 @@ from fastapi import APIRouter, Query
 
 from app.api.deps import PageDep, ResourcesDep, UowDep
 from app.domain.enums import EntityType
+from app.domain.errors import ResourceNotFoundError
 from app.schemas.common import ERROR_RESPONSES, Page
 from app.schemas.entity import EntityRead
-from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/entities", tags=["entities"], responses=ERROR_RESPONSES)
 

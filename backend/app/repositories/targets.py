@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -31,5 +32,13 @@ class TargetRepository(BaseRepository):
         return [target_to_domain(r) for r in result]
 
     async def delete(self, target_id: UUID) -> None:
-        """Remove one target. Its findings keep existing (their target_id becomes NULL)."""
+        """Remove one target. The database cascades to its pivot children, runs and findings
+        (migration 0007); `InvestigationService.remove_target` does that explicitly and counts it.
+        """
         await self._session.execute(sa.delete(TargetRow).where(TargetRow.id == target_id))
+
+    async def delete_many(self, target_ids: Collection[UUID]) -> None:
+        if target_ids:
+            await self._session.execute(
+                sa.delete(TargetRow).where(TargetRow.id.in_(list(target_ids)))
+            )

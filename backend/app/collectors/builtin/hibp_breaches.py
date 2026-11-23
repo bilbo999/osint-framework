@@ -10,7 +10,7 @@ from pydantic import JsonValue
 from app.analyzers.normalizers import normalize_email
 from app.collectors.adapters.hibp import HibpClient, HttpHibpClient
 from app.collectors.base import Collector, CollectorDependencies
-from app.collectors.builtin._support import dumps, http_client_of, option_int
+from app.collectors.builtin._support import dumps, http_client_of, required_int
 from app.collectors.builtin.sources import HIBP
 from app.collectors.errors import MissingApiKeyError
 from app.core.config import CollectorConfig
@@ -47,7 +47,7 @@ class HibpBreachesCollector(Collector):
     async def collect(self, target: Target) -> list[Finding]:
         email = normalize_email(target.value).value
         breaches = await self._get_client().breached_account(email)
-        old_years = option_int(self.config.options, "old_breach_years", 5)
+        old_years = required_int(self.config.options, "old_breach_years")
         today = self.deps.clock().astimezone(UTC).date()
         findings: list[Finding] = []
         for breach in sorted(breaches, key=lambda b: (b.breach_date, b.name)):

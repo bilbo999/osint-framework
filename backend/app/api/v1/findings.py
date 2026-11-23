@@ -9,10 +9,10 @@ from fastapi import APIRouter, Query
 
 from app.api.deps import PageDep, ResourcesDep, UowDep
 from app.domain.enums import FindingType, ProvenanceKind
+from app.domain.errors import ResourceNotFoundError
 from app.schemas.common import ERROR_RESPONSES, Page
 from app.schemas.evidence import EvidenceSummary
 from app.schemas.finding import FindingDetail, FindingRead
-from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/findings", tags=["findings"], responses=ERROR_RESPONSES)
 

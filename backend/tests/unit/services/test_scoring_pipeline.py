@@ -39,13 +39,13 @@ from app.domain import (
     Target,
     TargetType,
 )
+from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.finding import USER_SEED_ORIGIN
 from app.domain.score import ExposureScore
 from app.schemas.investigation import TargetCreate
 from app.scoring.confidence import CONFIDENCE_RUN_ACTION, ConfidenceService, ConfidenceSummary
 from app.scoring.exposure import EXPOSURE_RUN_ACTION, ExposureService
 from app.services.correlation import CORRELATION_RUN_ACTION, CorrelationService
-from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.services.investigations import InvestigationService
 from app.services.orchestrator import InvestigationOrchestrator
 from app.services.persistence import FindingPersister

@@ -7,10 +7,10 @@ from uuid import UUID
 from fastapi import APIRouter, Response, status
 
 from app.api.deps import PageDep, ResourcesDep, ServicesDep, UowDep, Writer, actor_of
+from app.domain.errors import ResourceNotFoundError
 from app.domain.target import Target
 from app.schemas.common import ERROR_RESPONSES, Page
 from app.schemas.target import TargetCreateRequest, TargetRead
-from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/targets", tags=["targets"], responses=ERROR_RESPONSES)
 

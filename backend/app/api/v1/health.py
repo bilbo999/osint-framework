@@ -5,11 +5,11 @@ from typing import Literal
 import sqlalchemy as sa
 import structlog
 from fastapi import APIRouter, Request, Response, status
-from neo4j import AsyncDriver
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import __version__
+from app.graph.driver import graph_reachable
 
 router = APIRouter(tags=["health"])
 log = structlog.get_logger(__name__)
@@ -62,12 +62,4 @@ async def _database_ok(request: Request) -> bool:
 
 
 async def _graph_ok(request: Request) -> bool:
-    driver: AsyncDriver | None = getattr(request.app.state, "graph_driver", None)
-    if driver is None:
-        return False
-    try:
-        await driver.verify_connectivity()
-        return True
-    except Exception as exc:
-        log.warning("readiness_graph_check_failed", error=type(exc).__name__)
-        return False
+    return await graph_reachable(getattr(request.app.state, "graph_driver", None))

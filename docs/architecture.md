@@ -572,6 +572,54 @@ no cambia (sigue `FAILED` cuando se ejecutó algo y nada tuvo éxito).
 (8) *Pendiente.* Un job `cron` por worker ejecuta `expire_stale_runs` a la vez en todos los workers: es seguro (condicional) pero
 redundante. El umbral de caducidad y las esperas son heurísticos y no se han medido con cargas reales.
 
+### ADR-027 — Revisión 1 (lote 5): deuda y coherencia (cierra las desviaciones no justificadas del §4 de la revisión)
+Corrige M4, T3 y B7–B9, B11, B12 de `docs/review/review-fase-1-8.md`, más dos decisiones de la tabla de desviaciones.
+(1) *Borrar un target borra sus datos (M4).* **Decisión: cascada**, no "retirada lógica". Un finding sin target no tiene
+significado (el persister exige que el target exista), así que seguir puntuando datos de un target que el usuario quitó es un
+error, no un estado. `InvestigationService.remove_target` borra el target, sus hijos pivot (un hijo solo nace bajo un padre), sus
+runs, sus findings y la evidencia que solo ellos usaban; después `AnalysisPipeline` (correlación → confidence → Exposure, mismo
+orden y reglas que el orquestador) recalcula lo derivado. Para que "recalcular" signifique algo, **`CorrelationService` ahora
+retracta las entidades que ningún finding produce** (antes solo retractaba `POSSIBLY_SAME_AS`): borra la fila (las relaciones y
+conflictos caen en cascada) y encola la operación nueva `delete_entity` del outbox, que el sync aplica por estado (si la fila ya no
+existe, `DETACH DELETE` del nodo; `GraphStore.delete_entities`). Los scores anteriores se conservan como histórico (sus
+contribuciones pierden el `finding_id`, FK `SET NULL`). Se rechaza con 409 mientras la investigación corre. Límite: si dos
+targets raíz reportan el mismo dominio, el pivot hijo cuelga solo del primero; quitar ese primero borra los datos del hijo y un
+nuevo escaneo lo recrea bajo el otro. **Migración `0007`**: `findings.target_id` y `targets.parent_target_id` pasan a
+`ON DELETE CASCADE` (la base lo garantiza aunque alguien borre filas a mano) y se **eliminan** los findings con `target_id` NULL
+—por construcción restos de targets ya quitados— y la evidencia que nadie referencia. No es reversible en datos (el downgrade solo
+restaura las FK); las entidades derivadas de esos restos se retractan en la siguiente correlación.
+(2) *Capas (B7).* Las excepciones de servicio viven en `app/domain/errors.py` (antes `app/services/errors.py`): `scoring`, `graph`
+y los servicios las usan sin importar hacia arriba, y se cierra la decisión abierta de ADR-021. `api/v1/health.py` ya no importa
+`neo4j`: pregunta a `app.graph.driver.graph_reachable` (ADR-004: el driver solo se toca en `app/graph`).
+(3) *Literales a YAML (B8).* `max_redirects`, `max_body_bytes`, `max_results`, `port` y `old_breach_years` se leen con
+`required_int` (falla con `CollectorContractError` si falta, sin valor de reserva en el código); `http_technologies` los declara en
+`collectors.yaml`. `MAX_TRACKED_KEYS` pasa a `security.api_rate_limit_max_tracked_keys`. Quedan como opciones con valor por defecto
+las que no son límites (URLs de API, `include_profile_fields`, ruta de la base GeoIP).
+(4) *Rate limit por IP antes de validar la credencial (B9).* Además del cubo por credencial (120/min), toda petición con credencial
+cuenta en un cubo por IP (`security.api_ip_rate_limit_per_minute`, 1200: múltiplo del anterior porque una IP puede ser un NAT). Un
+cliente que inventa una cookie por petición ya no recibe presupuesto (ni entrada en la tabla) nuevo cada vez: se acaba el de su IP.
+Sin credencial se sigue contando por IP con el límite normal.
+(5) *`derived_from` verificable (B11).* `Collector.validate_output` exige que cada `derived_from` apunte a un finding de la misma
+salida (un collector no conoce otros), y `FindingPersister` comprueba además que exista en el lote o ya esté guardado **en la misma
+investigación** (`MissingFindingError`, 422); una referencia a otra investigación se rechaza. Regla 8 (procedencia rastreable).
+(6) *Dueño de un duplicado (B12).* `duplicate(..., owner_id=)`: la copia es de quien la pide (la API pasa `user.id`), no del dueño
+del original; un admin que duplica el caso de un analista ya no se lo "regala" y el analista no ve la copia.
+(7) *CI y paridad con Neo4j (T3).* `.github/workflows/ci.yml`: job `unit` (los gates de `scripts/check.sh`), job `services` con
+PostgreSQL 17, Redis 7 y Neo4j 5 donde la suite entera corre sin saltos (los tests `integration` y la variante `neo4j` de los
+tests de grafo parametrizados) y comprueba que no se salte ninguna, y job `frontend` (`npm run build`). Con los tres servicios
+reales en local: 1011 passed, 0 skipped. La paridad se amplía con `delete_entities`. Las contraseñas del workflow son de
+contenedores efímeros de un solo job.
+(8) *API honesta (§4).* `POST /collectors/{name}/run`: el OpenAPI dice que `target_id` identifica la **investigación** y que el run
+cubre todos los targets que el collector soporta (también en la descripción del campo), y qué significan el 422 y el 409; se
+mantiene el comportamiento (ADR-022) en lugar de ampliar `JobQueue` con `target_ids`, para no cambiar el contrato del job.
+(9) *Alcance del rol `viewer` (§4): decisión provisional, a confirmar por producto.* Se **mantiene** que `viewer` lee todas las
+investigaciones (incluida la evidencia en bruto de `GET /evidence/{id}`) porque es el rol de auditoría/revisión y no existe
+compartición por investigación que permita otra cosa; ahora está **dicho** en la descripción del OpenAPI (roles) y aquí, en vez
+de ser un efecto lateral. Reducirlo exigiría un modelo de compartición (investigación ↔ usuarios), que no está en el alcance. Si
+producto prefiere otra cosa, es el único punto de este lote que cambia comportamiento de acceso.
+(10) *Pendiente.* La caducidad (`ADR-026`) y el rate limit por IP siguen sin medirse con carga real; `OSINT_SECRET_KEY` sin uso y
+`/metrics` sin autenticación (ADR-022) siguen para la Fase 13.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

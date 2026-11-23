@@ -93,6 +93,13 @@ class SecuritySection(_Strict):
     csrf_header_name: str
     password_min_length: Annotated[int, Field(ge=12)]
     api_rate_limit_per_minute: PositiveInt
+    #: Budget of ONE client address across every credential it presents (B9). The per-credential
+    #: counter above cannot bound a client that invents a new cookie per request; this one does.
+    #: It is shared by whoever sits behind the same NAT, so it is a multiple of the per-user limit.
+    api_ip_rate_limit_per_minute: PositiveInt
+    #: Size of the in-memory counter table (tests, single process); expired windows are dropped
+    #: when it is exceeded.
+    api_rate_limit_max_tracked_keys: PositiveInt
     login_rate_limit_per_minute: PositiveInt
     api_token_prefix: str
 

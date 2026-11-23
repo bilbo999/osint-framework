@@ -112,7 +112,9 @@ async def duplicate_investigation(
     """Copies the investigation and its targets (not its findings)."""
     source = await resources.investigation(investigation_id, write=True)
     name = body.name if body and body.name else f"{source.name} (copy)"[:200]
-    return await services.investigations.duplicate(investigation_id, name, actor=actor_of(user))
+    return await services.investigations.duplicate(
+        investigation_id, name, owner_id=user.id, actor=actor_of(user)
+    )
 
 
 @router.post("/{investigation_id}/close", response_model=InvestigationRead)

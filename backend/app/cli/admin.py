@@ -16,7 +16,7 @@ from app.core.config import get_config
 from app.db.session import create_engine, create_session_factory
 from app.db.uow import UnitOfWork
 from app.domain.enums import Role
-from app.services.errors import ServiceError
+from app.domain.errors import ServiceError
 from app.services.users import UserService
 
 app = typer.Typer(help="Server administration (bootstrap).", no_args_is_help=True)

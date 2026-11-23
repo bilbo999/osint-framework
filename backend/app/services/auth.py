@@ -32,8 +32,8 @@ from app.core.security import (
 from app.db.uow import UnitOfWork
 from app.domain.auth import ApiToken, User, UserSession
 from app.domain.enums import Role
+from app.domain.errors import AuthenticationError, ResourceNotFoundError
 from app.domain.records import AuditEvent
-from app.services.errors import AuthenticationError, ResourceNotFoundError
 
 LOGIN_SUCCEEDED = "auth.login_succeeded"
 LOGIN_FAILED = "auth.login_failed"

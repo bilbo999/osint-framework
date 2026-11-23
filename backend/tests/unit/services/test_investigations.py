@@ -14,9 +14,9 @@ from app.db.base import Base
 from app.db.uow import UnitOfWork
 from app.domain import EntityType, ProvenanceKind, RelationType, Target, TargetSeeds, TargetType
 from app.domain.enums import CollectorRunStatus, InvestigationStatus
+from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.records import Entity, Relationship, Report, Score
 from app.schemas.investigation import TargetCreate
-from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.services.investigations import InvestigationService
 from app.services.persistence import FindingPersister
 from tests.conftest import FIXED_NOW
@@ -310,7 +310,7 @@ async def test_a_running_investigation_cannot_be_deleted(
     investigation_service: InvestigationService, uow_factory: Callable[[], UnitOfWork]
 ) -> None:
     from app.domain.enums import InvestigationStatus
-    from app.services.errors import InvestigationBusyError
+    from app.domain.errors import InvestigationBusyError
 
     inv = await investigation_service.create("busy", None)
     async with uow_factory() as uow:

@@ -7,10 +7,10 @@ from uuid import UUID
 from fastapi import APIRouter, Request, Response, status
 
 from app.api.deps import PageDep, ResourcesDep, UowDep, Writer, actor_of
+from app.domain.errors import FeatureUnavailableError, ResourceNotFoundError
 from app.reports.base import ReportRenderer
 from app.schemas.common import ERROR_RESPONSES, Page
 from app.schemas.report import ReportCreate, ReportRead
-from app.services.errors import FeatureUnavailableError, ResourceNotFoundError
 
 router = APIRouter(prefix="/reports", tags=["reports"], responses=ERROR_RESPONSES)
 

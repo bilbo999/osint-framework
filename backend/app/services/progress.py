@@ -11,8 +11,8 @@ from app.collectors.registry import CollectorRegistry
 from app.core.config import CollectorsConfig
 from app.db.uow import UnitOfWork
 from app.domain.enums import CollectorRunStatus, InvestigationStatus
+from app.domain.errors import InvestigationNotFoundError
 from app.domain.records import AuditEvent
-from app.services.errors import InvestigationNotFoundError
 
 RUN_STARTED_ACTION = "investigation.run_started"
 SCAN_REQUESTED_ACTION = "investigation.scan_requested"

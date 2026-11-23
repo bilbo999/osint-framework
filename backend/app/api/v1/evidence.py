@@ -7,9 +7,9 @@ from uuid import UUID
 from fastapi import APIRouter
 
 from app.api.deps import ResourcesDep, UowDep
+from app.domain.errors import ResourceNotFoundError
 from app.schemas.common import ERROR_RESPONSES
 from app.schemas.evidence import EvidenceRead
-from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/evidence", tags=["evidence"], responses=ERROR_RESPONSES)
 

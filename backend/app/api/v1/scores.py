@@ -8,10 +8,10 @@ from uuid import UUID
 from fastapi import APIRouter, Path
 
 from app.api.deps import PageDep, ResourcesDep, UowDep
+from app.domain.errors import ResourceNotFoundError
 from app.domain.score import ExposureScore
 from app.schemas.common import ERROR_RESPONSES, Page
 from app.schemas.score import CategoryScoreRead, ExposureScoreRead, ScoreHistoryItem
-from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/scores", tags=["scores"], responses=ERROR_RESPONSES)
 

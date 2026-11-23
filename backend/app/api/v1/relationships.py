@@ -9,9 +9,9 @@ from fastapi import APIRouter, Query
 
 from app.api.deps import PageDep, ResourcesDep, UowDep
 from app.domain.enums import RelationType
+from app.domain.errors import ResourceNotFoundError
 from app.schemas.common import ERROR_RESPONSES, Page
 from app.schemas.relationship import RelationshipRead
-from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/relationships", tags=["relationships"], responses=ERROR_RESPONSES)
 

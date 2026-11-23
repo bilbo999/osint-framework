@@ -22,6 +22,7 @@ from app.domain import (
 )
 from app.domain.entity import Conflict
 from app.domain.enums import CollectorRunStatus
+from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.records import Entity, Relationship
 from app.schemas.investigation import TargetCreate
 from app.scoring.confidence import CONFIDENCE_FACTORS_KEY, ConfidenceService
@@ -32,7 +33,6 @@ from app.services.correlation import (
     OP_UPSERT_RELATIONSHIP,
     CorrelationService,
 )
-from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.services.investigations import InvestigationService
 from app.services.persistence import FindingPersister
 from tests.conftest import FIXED_NOW

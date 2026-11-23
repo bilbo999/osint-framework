@@ -13,9 +13,9 @@ from app.core.security import hash_password
 from app.db.uow import UnitOfWork
 from app.domain.auth import User
 from app.domain.enums import Role
+from app.domain.errors import ServiceValidationError, UserExistsError
 from app.domain.records import AuditEvent
 from app.services.auth import normalize_email
-from app.services.errors import ServiceValidationError, UserExistsError
 
 USER_CREATED = "user.created"
 

@@ -19,7 +19,7 @@ from app.collectors.builtin._support import (
     get_json,
     http_client_of,
     option_bool,
-    option_int,
+    required_int,
     target_domain,
 )
 from app.collectors.builtin.sources import CRTSH
@@ -94,7 +94,7 @@ class CrtshCollector(Collector):
 
         now = self.deps.clock().astimezone(UTC)
         exclude_expired = option_bool(self.config.options, "exclude_expired", False)
-        max_results = option_int(self.config.options, "max_results", 2000)
+        max_results = required_int(self.config.options, "max_results")
         entries = [e for e in data if isinstance(e, dict) and isinstance(e.get("id"), int)]
         entries.sort(key=lambda e: e["id"])
         findings: list[Finding] = []

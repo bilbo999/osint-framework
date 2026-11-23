@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from app.domain.auth import User
 from app.domain.enums import Role
+from app.domain.errors import InvestigationNotFoundError, PermissionDeniedError
 from app.domain.records import Investigation
-from app.services.errors import InvestigationNotFoundError, PermissionDeniedError
 
 
 def can_read(user: User, investigation: Investigation) -> bool:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from uuid import UUID
 
@@ -114,6 +114,40 @@ class FindingRepository(BaseRepository):
             .order_by(FindingRow.timestamp, FindingRow.id)
         )
         return [finding_to_domain(r) for r in result]
+
+    async def existing_ids(
+        self, investigation_id: UUID, finding_ids: Collection[UUID]
+    ) -> set[UUID]:
+        """Those of `finding_ids` that exist in THIS investigation."""
+        if not finding_ids:
+            return set()
+        result = await self._session.scalars(
+            sa.select(FindingRow.id).where(
+                FindingRow.investigation_id == investigation_id,
+                FindingRow.id.in_(list(finding_ids)),
+            )
+        )
+        return set(result)
+
+    async def delete_by_targets(self, target_ids: Collection[UUID]) -> tuple[int, set[UUID]]:
+        """Delete every finding of the given targets. Returns how many, and the ids of the
+        evidence they pointed at (to be purged when nothing else references it)."""
+        if not target_ids:
+            return 0, set()
+        ids = list(target_ids)
+        evidence_ids = {
+            e
+            for e in await self._session.scalars(
+                sa.select(FindingRow.evidence_id).where(
+                    FindingRow.target_id.in_(ids), FindingRow.evidence_id.is_not(None)
+                )
+            )
+            if e is not None
+        }
+        result = await self._session.execute(
+            sa.delete(FindingRow).where(FindingRow.target_id.in_(ids))
+        )
+        return int(getattr(result, "rowcount", 0) or 0), evidence_ids
 
     async def count_by_investigation(self, investigation_id: UUID) -> int:
         result = await self._session.scalar(

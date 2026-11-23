@@ -25,13 +25,13 @@ from app.core.config import ConfidenceConfig, ScoringConfig
 from app.db.uow import UnitOfWork
 from app.domain.entity import MATCH_SCORE_KEY
 from app.domain.enums import FindingType, InvestigationStatus, ProvenanceKind, RelationType
+from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.evidence import EvidenceKind
 from app.domain.finding import Finding
 from app.domain.records import AuditEvent, Relationship
 from app.domain.score import ConfidenceBreakdown, FindingScoring
 from app.repositories.outbox import entity_upsert_event, relationship_upsert_event
 from app.scoring.severity import severity_for
-from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 
 log = structlog.get_logger(__name__)
 

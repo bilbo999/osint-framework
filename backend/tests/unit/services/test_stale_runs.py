@@ -11,7 +11,7 @@ import pytest
 from app.core.config import AppConfig
 from app.db.uow import UnitOfWork
 from app.domain.enums import InvestigationStatus
-from app.services.errors import InvestigationBusyError
+from app.domain.errors import InvestigationBusyError
 from app.services.investigations import (
     RUN_EXPIRED_ACTION,
     InvestigationService,

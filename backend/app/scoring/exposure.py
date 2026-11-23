@@ -32,10 +32,10 @@ from pydantic import JsonValue
 from app.core.config import ExposureCategory, ExposureConfig, ExposureRule, ScoringConfig
 from app.db.uow import UnitOfWork
 from app.domain.enums import InvestigationStatus
+from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.finding import Finding
 from app.domain.records import AuditEvent, Relationship
 from app.domain.score import CategoryScore, Contribution, ExposureScore
-from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 
 log = structlog.get_logger(__name__)
 

@@ -25,7 +25,7 @@ class TargetRow(Base):
     value: Mapped[str] = mapped_column(sa.String(2048))
     seeds: Mapped[dict[str, Any] | None] = mapped_column(NullableJSONType)
     parent_target_id: Mapped[UUID | None] = mapped_column(
-        sa.ForeignKey("targets.id", ondelete="SET NULL")
+        sa.ForeignKey("targets.id", ondelete="CASCADE")
     )
     pivot_depth: Mapped[int] = mapped_column(sa.Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)

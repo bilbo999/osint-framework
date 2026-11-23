@@ -86,6 +86,14 @@ def delete_relationships_query() -> str:
     )
 
 
+def delete_entities_query() -> str:
+    """Removes the given entities of one investigation together with their relationships."""
+    return (
+        f"UNWIND $ids AS eid MATCH (n:{ENTITY_LABEL} {{id: eid, investigation_id: $investigation_id}}) "
+        "DETACH DELETE n"
+    )
+
+
 def delete_investigation_chunk_query() -> str:
     """Deletes at most `$chunk` nodes (and their relationships); repeat until it returns 0."""
     return (

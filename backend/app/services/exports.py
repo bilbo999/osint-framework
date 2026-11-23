@@ -16,6 +16,7 @@ from pydantic import AwareDatetime, BaseModel
 
 from app.core.config import ReportsSection
 from app.db.uow import UnitOfWork
+from app.domain.errors import InvestigationNotFoundError
 from app.domain.records import AuditEvent
 from app.domain.score import ExposureScore
 from app.schemas.collector import CollectorRunRead
@@ -25,7 +26,6 @@ from app.schemas.finding import FindingRead
 from app.schemas.investigation import InvestigationRead
 from app.schemas.relationship import RelationshipRead
 from app.schemas.target import TargetRead
-from app.services.errors import InvestigationNotFoundError
 
 EXPORT_ACTION = "investigation.exported"
 EXPORT_SCHEMA_VERSION: Literal["1"] = "1"

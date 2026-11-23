@@ -94,5 +94,8 @@ collectors:
   http_technologies:                  # single GET of a user-supplied URL; off by default
     enabled: false
     rate_limit: { requests: 1, per_seconds: 1 }
+    options:
+      max_redirects: 3
+      max_body_bytes: 65536           # only this much of the page is downloaded (64 KiB)
   phone_basics: {}                    # offline (phonenumbers)
   seed_pivot: {}                      # person/organization seeds -> derived targets

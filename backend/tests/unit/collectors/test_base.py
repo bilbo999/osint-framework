@@ -150,3 +150,26 @@ async def test_demo_deps_flag_everything_synthetic(
     assert demo.is_synthetic is True
     assert demo.evidence is not None
     assert demo.evidence.is_synthetic is True
+
+
+async def test_validate_output_requires_derived_from_to_point_at_the_same_output(
+    collector_config: CollectorConfig, domain_target: Target
+) -> None:
+    from app.domain import ProvenanceKind
+
+    collector = EchoCollector(collector_config)
+    parent = (await collector.collect(domain_target))[0]
+    derived = parent.model_copy(
+        update={
+            "id": uuid4(),
+            "provenance_kind": ProvenanceKind.DERIVED,
+            "derived_from": [parent.id],
+        }
+    )
+
+    assert collector.validate_output(domain_target, [parent, derived]) == [parent, derived]
+    with pytest.raises(CollectorContractError, match="derived_from"):
+        collector.validate_output(domain_target, [derived])  # its parent was not returned
+    dangling = derived.model_copy(update={"derived_from": [uuid4()]})
+    with pytest.raises(CollectorContractError, match="derived_from"):
+        collector.validate_output(domain_target, [parent, dangling])

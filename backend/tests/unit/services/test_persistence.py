@@ -10,16 +10,17 @@ import pytest
 from app.collectors.resilience import CollectorOutcome
 from app.core.config import AppConfig, EvidenceSection
 from app.db.uow import UnitOfWork
-from app.domain import Target, TargetType
+from app.domain import Finding, Target, TargetType
 from app.domain.enums import CollectorRunStatus
-from app.schemas.investigation import TargetCreate
-from app.services.errors import (
+from app.domain.errors import (
     InvestigationClosedError,
     MissingEvidenceError,
+    MissingFindingError,
     MissingSourceError,
     PersistenceError,
     TargetNotFoundError,
 )
+from app.schemas.investigation import TargetCreate
 from app.services.investigations import InvestigationService
 from app.services.persistence import FindingPersister
 from tests.conftest import FIXED_NOW
@@ -217,3 +218,74 @@ async def test_persist_refuses_closed_investigation(
 
 def test_clock_default_is_aware(app_config: AppConfig) -> None:
     assert FIXED_NOW.tzinfo is not None
+
+
+# ---------------------------------------------------------------- B11: provenance leads somewhere
+def _derived(inv_id: UUID, target: Target, parents: list[UUID]) -> Finding:
+    from app.domain import FindingType, ProvenanceKind
+
+    return make_finding(
+        inv_id,
+        target_id=target.id,
+        type=FindingType.TLD,
+        value="com",
+        provenance_kind=ProvenanceKind.DERIVED,
+        derived_from=parents,
+    )
+
+
+async def test_a_finding_may_derive_from_one_in_the_same_batch(
+    persister: FindingPersister, investigation_service: InvestigationService
+) -> None:
+    inv_id, target = await _setup(investigation_service)
+    evidence = make_evidence(inv_id)
+    parent = make_finding(inv_id, evidence=evidence, target_id=target.id)
+    child = _derived(inv_id, target, [parent.id])
+
+    assert await persister.persist(_outcome(target, [parent, child]), [make_source("dns")]) == 2
+
+
+async def test_a_finding_may_derive_from_one_stored_earlier_in_the_investigation(
+    persister: FindingPersister, investigation_service: InvestigationService
+) -> None:
+    inv_id, target = await _setup(investigation_service)
+    parent = make_finding(inv_id, evidence=make_evidence(inv_id), target_id=target.id)
+    await persister.persist(_outcome(target, [parent]), [make_source("dns")])
+
+    stored = await persister.persist(
+        _outcome(target, [_derived(inv_id, target, [parent.id])]),
+        [make_source("dns")],
+    )
+
+    assert stored == 1
+
+
+async def test_derived_from_an_unknown_finding_is_refused_and_nothing_is_stored(
+    persister: FindingPersister,
+    investigation_service: InvestigationService,
+    uow_factory: Callable[[], UnitOfWork],
+) -> None:
+    inv_id, target = await _setup(investigation_service)
+    child = _derived(inv_id, target, [uuid4()])
+
+    with pytest.raises(MissingFindingError):
+        await persister.persist(_outcome(target, [child]), [make_source("dns")])
+
+    async with uow_factory() as uow:
+        assert await uow.findings.list_all(inv_id) == []
+        assert await uow.collector_runs.list_by_investigation(inv_id) == []
+
+
+async def test_derived_from_a_finding_of_another_investigation_is_refused(
+    persister: FindingPersister, investigation_service: InvestigationService
+) -> None:
+    other_inv, other_target = await _setup(investigation_service)
+    foreign = make_finding(other_inv, evidence=make_evidence(other_inv), target_id=other_target.id)
+    await persister.persist(_outcome(other_target, [foreign]), [make_source("dns")])
+    inv_id, target = await _setup(investigation_service)
+
+    with pytest.raises(MissingFindingError):
+        await persister.persist(
+            _outcome(target, [_derived(inv_id, target, [foreign.id])]),
+            [make_source("dns")],
+        )

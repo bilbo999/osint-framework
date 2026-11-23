@@ -180,6 +180,15 @@ class Collector(ABC):
             if problems:
                 raise CollectorContractError(f"{self.name}: invalid finding: {', '.join(problems)}")
             checked.append(finding)
+        # A collector only knows the findings it builds in this very call: whatever a finding says
+        # it derives from must be one of them (the persister re-checks against the database).
+        produced = {f.id for f in checked}
+        for finding in checked:
+            if dangling := [d for d in finding.derived_from if d not in produced]:
+                raise CollectorContractError(
+                    f"{self.name}: invalid finding: derived_from points at "
+                    f"{len(dangling)} finding(s) this collector did not return"
+                )
         return checked
 
     # ------------------------------------------------------------------ helpers

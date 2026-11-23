@@ -1,0 +1,95 @@
+# Quality gates (same as scripts/check.sh) plus the tests that need real services.
+#
+# `unit` runs everything that needs no service. `services` runs the whole suite again with
+# PostgreSQL, Redis and Neo4j attached, so the tests that are skipped locally without OSINT_TEST_*
+# run here: the migrations, the Redis rate limiter and, above all, the graph query semantics
+# against real Neo4j (the in-memory store is only a reference implementation of them; review T3).
+#
+# The passwords below are throw-away values of CI service containers that live for one job.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run ruff check .
+      - run: uv run black --check .
+      - run: uv run mypy
+      - run: uv run pytest -q
+
+  services:
+    runs-on: ubuntu-latest
+    needs: unit
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: osint
+          POSTGRES_PASSWORD: ci-postgres-pass
+          POSTGRES_DB: osint_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U osint -d osint_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      neo4j:
+        image: neo4j:5-community
+        env:
+          NEO4J_AUTH: neo4j/ci-neo4j-pass
+        ports: ["7687:7687"]
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p ci-neo4j-pass 'RETURN 1'"
+          --health-interval 10s --health-timeout 10s --health-retries 20
+    env:
+      OSINT_TEST_DATABASE_URL: postgresql+asyncpg://osint:ci-postgres-pass@localhost:5432/osint_test
+      OSINT_TEST_REDIS_URL: redis://localhost:6379/15
+      OSINT_TEST_NEO4J_URI: bolt://localhost:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ci-neo4j-pass
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      # Every test, with the services: the ones marked `integration` are no longer skipped, and the
+      # parametrized graph tests also run their `neo4j` variant. Fail if none of them ran.
+      - run: uv run pytest -q -rs
+      - name: The graph semantics really ran against Neo4j
+        run: |
+          uv run pytest tests/unit/graph/test_queries_inmemory.py -q -k "neo4j" -rs | tee neo4j.log
+          ! grep -q "SKIPPED" neo4j.log
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build

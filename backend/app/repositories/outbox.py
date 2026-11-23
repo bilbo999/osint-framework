@@ -16,6 +16,7 @@ from app.repositories.mappers import outbox_to_domain, outbox_to_row
 OP_UPSERT_ENTITY = "upsert_entity"
 OP_UPSERT_RELATIONSHIP = "upsert_relationship"
 OP_DELETE_RELATIONSHIP = "delete_relationship"
+OP_DELETE_ENTITY = "delete_entity"
 
 
 def entity_upsert_event(record: Entity, now: datetime) -> OutboxEvent:

@@ -13,7 +13,7 @@ from pydantic import JsonValue
 from app.collectors.base import Collector
 from app.collectors.builtin._support import (
     canonical_serial,
-    option_int,
+    required_int,
     target_domain,
     tls_fetcher_of,
 )
@@ -61,7 +61,7 @@ class TlsCertificateCollector(Collector):
 
     async def collect(self, target: Target) -> list[Finding]:
         domain = target_domain(target)
-        port = option_int(self.config.options, "port", 443)
+        port = required_int(self.config.options, "port")
         try:
             der = await tls_fetcher_of(self.deps).fetch_certificate(
                 domain, port, self.config.timeout_seconds

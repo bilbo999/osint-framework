@@ -1,4 +1,7 @@
-"""Service-layer errors (mapped to RFC 9457 problem responses by `app.api.errors`)."""
+"""Domain errors: the expected, user-facing failures (mapped to RFC 9457 problem responses by `app.api.errors`).
+
+They live in the domain so every layer (scoring, graph, services, API) can raise or catch them without
+an upward import (review B7, ADR-021)."""
 
 from __future__ import annotations
 
@@ -35,6 +38,11 @@ class TargetNotFoundError(PersistenceError):
 
 class MissingEvidenceError(PersistenceError):
     """A finding references evidence that is neither attached nor already stored."""
+
+
+class MissingFindingError(PersistenceError):
+    """A finding derives from a finding that is neither in the same batch nor stored in the same
+    investigation (provenance would point nowhere: SPECS.md rule 8)."""
 
 
 class MissingSourceError(PersistenceError):

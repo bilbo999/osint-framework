@@ -18,10 +18,7 @@ from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.security import EncryptionNotConfiguredError
-from app.graph.queries import GraphQueryError
-from app.graph.store import GraphUnavailableError
-from app.schemas.common import PROBLEM_MEDIA_TYPE, Problem
-from app.services.errors import (
+from app.domain.errors import (
     AuthenticationError,
     ConflictError,
     FeatureUnavailableError,
@@ -35,6 +32,9 @@ from app.services.errors import (
     TargetNotFoundError,
     UnknownCollectorError,
 )
+from app.graph.queries import GraphQueryError
+from app.graph.store import GraphUnavailableError
+from app.schemas.common import PROBLEM_MEDIA_TYPE, Problem
 
 log = structlog.get_logger(__name__)
 

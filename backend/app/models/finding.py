@@ -21,7 +21,7 @@ class FindingRow(Base):
     investigation_id: Mapped[UUID] = mapped_column(
         sa.ForeignKey("investigations.id", ondelete="CASCADE")
     )
-    target_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("targets.id", ondelete="SET NULL"))
+    target_id: Mapped[UUID | None] = mapped_column(sa.ForeignKey("targets.id", ondelete="CASCADE"))
     evidence_id: Mapped[UUID | None] = mapped_column(
         sa.ForeignKey("evidence.id", ondelete="SET NULL")
     )

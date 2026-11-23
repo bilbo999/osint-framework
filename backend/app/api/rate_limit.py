@@ -36,7 +36,8 @@ class ApiRateLimiter(Protocol):
 class InMemoryApiRateLimiter:
     """Single-process limiter (tests, development). `clock` is injectable (seconds)."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, max_tracked_keys: int, clock: Callable[[], float] = time.monotonic) -> None:
+        self._max_tracked_keys = max_tracked_keys
         self._clock = clock
         self._windows: dict[str, tuple[float, int]] = {}  # key -> (window start, count)
 
@@ -47,17 +48,13 @@ class InMemoryApiRateLimiter:
             start, count = now, 0
         count += 1
         self._windows[key] = (start, count)
-        if len(self._windows) > MAX_TRACKED_KEYS:
+        if len(self._windows) > self._max_tracked_keys:
             self._evict(now, window_seconds)
         retry = max(1, math.ceil(start + window_seconds - now))
         return RateLimitDecision(count <= limit, retry, max(0, limit - count))
 
     def _evict(self, now: float, window_seconds: int) -> None:
         self._windows = {k: v for k, v in self._windows.items() if now - v[0] < window_seconds}
-
-
-#: Upper bound for the in-memory table; expired windows are dropped when it is exceeded.
-MAX_TRACKED_KEYS = 100_000
 
 
 class RedisApiRateLimiter:

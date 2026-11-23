@@ -24,14 +24,7 @@ from app.core.settings import REPO_ROOT, get_env_settings
 from app.db.uow import UnitOfWork
 from app.domain.auth import User
 from app.domain.enums import InvestigationStatus, Role
-from app.domain.records import Investigation
-from app.graph.queries import GraphQueryService
-from app.graph.store import GraphStore, Neo4jGraphStore
-from app.reports.base import ReportRenderer
-from app.services.access import ensure_read, ensure_write
-from app.services.auth import AuthContext, AuthService
-from app.services.collector_admin import CollectorAdminService
-from app.services.errors import (
+from app.domain.errors import (
     AuthenticationError,
     FeatureUnavailableError,
     InvestigationClosedError,
@@ -39,6 +32,17 @@ from app.services.errors import (
     PermissionDeniedError,
     ServiceValidationError,
 )
+from app.domain.records import Investigation
+from app.graph.queries import GraphQueryService
+from app.graph.store import GraphStore, Neo4jGraphStore
+from app.reports.base import ReportRenderer
+from app.scoring.confidence import ConfidenceService
+from app.scoring.exposure import ExposureService
+from app.services.access import ensure_read, ensure_write
+from app.services.analysis import AnalysisPipeline
+from app.services.auth import AuthContext, AuthService
+from app.services.collector_admin import CollectorAdminService
+from app.services.correlation import CorrelationService
 from app.services.exports import ExportService
 from app.services.investigations import InvestigationService, stale_after_of
 from app.services.progress import ProgressService
@@ -123,7 +127,14 @@ def get_services(request: Request) -> Services:
         ),
         users=UserService(uow_factory, config.settings.security, clock),
         investigations=InvestigationService(
-            uow_factory, clock, stale_after=stale_after_of(config.settings.execution)
+            uow_factory,
+            clock,
+            stale_after=stale_after_of(config.settings.execution),
+            analysis=AnalysisPipeline(
+                CorrelationService(uow_factory, config.settings.entity_resolution, clock),
+                ConfidenceService(uow_factory, config.scoring, clock),
+                ExposureService(uow_factory, config.scoring, config.scoring_hash, clock),
+            ),
         ),
         exports=ExportService(uow_factory, config.settings.reports, clock),
         progress=ProgressService(uow_factory, registry, config.collectors),

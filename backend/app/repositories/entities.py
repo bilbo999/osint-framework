@@ -24,6 +24,10 @@ class EntityRepository(BaseRepository):
         await self._session.merge(entity_to_row(entity))
         await self._session.flush()
 
+    async def delete(self, entity_id: UUID) -> None:
+        """Remove an entity; the database cascades to its relationships and conflicts."""
+        await self._session.execute(sa.delete(EntityRow).where(EntityRow.id == entity_id))
+
     async def list_all(self, investigation_id: UUID) -> list[Entity]:
         """Every entity of the investigation (no paging: the correlation needs all of them)."""
         result = await self._session.scalars(

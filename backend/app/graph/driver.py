@@ -6,9 +6,12 @@ store. Close it in the FastAPI lifespan and in the arq worker shutdown.
 
 from __future__ import annotations
 
+import structlog
 from neo4j import AsyncDriver, AsyncGraphDatabase
 
 from app.core.settings import EnvSettings, get_env_settings
+
+log = structlog.get_logger(__name__)
 
 
 class GraphNotConfiguredError(RuntimeError):
@@ -33,3 +36,16 @@ def create_driver_if_configured(env: EnvSettings | None = None) -> AsyncDriver |
 async def close_driver(driver: AsyncDriver | None) -> None:
     if driver is not None:
         await driver.close()
+
+
+async def graph_reachable(driver: AsyncDriver | None) -> bool:
+    """Whether the graph database answers. The API layer asks this instead of touching `neo4j`
+    (ADR-004: the driver is only used inside `app.graph`)."""
+    if driver is None:
+        return False
+    try:
+        await driver.verify_connectivity()
+        return True
+    except Exception as exc:
+        log.warning("readiness_graph_check_failed", error=type(exc).__name__)
+        return False

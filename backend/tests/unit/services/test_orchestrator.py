@@ -31,14 +31,14 @@ from app.domain import (
     Target,
     TargetType,
 )
-from app.domain.records import CollectorRun
-from app.schemas.investigation import TargetCreate
-from app.services.correlation import CorrelationRunner
-from app.services.errors import (
+from app.domain.errors import (
     InvestigationClosedError,
     InvestigationNotFoundError,
     PersistenceError,
 )
+from app.domain.records import CollectorRun
+from app.schemas.investigation import TargetCreate
+from app.services.correlation import CorrelationRunner
 from app.services.investigations import InvestigationService
 from app.services.orchestrator import (
     RUN_FINISHED_ACTION,

@@ -11,7 +11,7 @@ from pydantic import JsonValue
 from app.analyzers.normalizers import normalize_domain
 from app.collectors.base import CollectorDependencies
 from app.collectors.dns import DnspythonResolver, DnsResolver
-from app.collectors.errors import PermanentCollectorError
+from app.collectors.errors import CollectorContractError, PermanentCollectorError
 from app.collectors.http import mapped_http_errors, raise_for_status_mapped
 from app.collectors.netguard import NetworkGuard, PublicNetworkGuard
 from app.collectors.tls import SocketTlsFetcher, TlsFetcher
@@ -54,6 +54,14 @@ def option_str(options: dict[str, JsonValue], key: str, default: str) -> str:
 def option_int(options: dict[str, JsonValue], key: str, default: int) -> int:
     value = options.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def required_int(options: dict[str, JsonValue], key: str) -> int:
+    """A numeric limit that `collectors.yaml` must state: no literal fallback lives in code."""
+    value = options.get(key)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise CollectorContractError(f"option {key!r} must be an integer in collectors.yaml")
 
 
 def option_bool(options: dict[str, JsonValue], key: str, default: bool) -> bool:

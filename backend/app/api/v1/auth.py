@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request, Response, status
 from app.api.deps import AuthDep, ConfigDep, ServicesDep
 from app.api.middleware import csrf_cookie_name
 from app.core.security import csrf_token_for
+from app.domain.errors import PermissionDeniedError
 from app.schemas.auth import (
     LoginRequest,
     LoginResponse,
@@ -18,7 +19,6 @@ from app.schemas.auth import (
     UserRead,
 )
 from app.schemas.common import ERROR_RESPONSES, Problem
-from app.services.errors import PermissionDeniedError
 
 router = APIRouter(prefix="/auth", tags=["auth"], responses=ERROR_RESPONSES)
 

@@ -10,7 +10,13 @@ from tests.unit.api.conftest import PASSWORD, Api
 ME = "/api/v1/auth/me"
 
 
-def with_limits(api: Api, *, per_minute: int | None = None, login: int | None = None) -> FakeClock:
+def with_limits(
+    api: Api,
+    *,
+    per_minute: int | None = None,
+    login: int | None = None,
+    per_ip: int | None = None,
+) -> FakeClock:
     """Tighten the limits of the running app (middleware reads them at construction, so rebuild)."""
     from app.main import create_app
 
@@ -18,6 +24,7 @@ def with_limits(api: Api, *, per_minute: int | None = None, login: int | None = 
         update={
             **({"api_rate_limit_per_minute": per_minute} if per_minute else {}),
             **({"login_rate_limit_per_minute": login} if login else {}),
+            **({"api_ip_rate_limit_per_minute": per_ip} if per_ip else {}),
         }
     )
     config: AppConfig = api.config.model_copy(
@@ -34,7 +41,7 @@ def with_limits(api: Api, *, per_minute: int | None = None, login: int | None = 
     ):
         setattr(rebuilt.state, name, getattr(api.app.state, name))
     clock = FakeClock()
-    rebuilt.state.rate_limiter = InMemoryApiRateLimiter(clock)
+    rebuilt.state.rate_limiter = InMemoryApiRateLimiter(1000, clock)
     api.app = rebuilt
     return clock
 
@@ -75,6 +82,38 @@ async def test_limits_are_per_credential(api: Api) -> None:
     assert (await bob.get(ME)).status_code == 200
 
 
+async def test_rotating_random_cookies_does_not_buy_a_fresh_budget(api: Api) -> None:
+    """B9: each invented cookie used to get its own counter, so nothing ever limited the client."""
+    with_limits(api, per_minute=3, per_ip=5)
+    client = api.client()
+    name = api.config.settings.security.session_cookie_name
+
+    statuses = []
+    for i in range(7):
+        client.cookies.clear()
+        client.cookies.set(name, f"forged-{i}")
+        statuses.append((await client.get(ME)).status_code)
+
+    assert statuses == [401] * 5 + [429] * 2  # bounded by the address, not by the cookie
+    limiter = api.app.state.rate_limiter
+    forged = [k for k in limiter._windows if k.startswith("api:c:")]
+    assert len(forged) == 5  # and the table only grew by what the address was allowed
+
+
+async def test_a_real_user_keeps_their_own_budget_under_the_address_budget(api: Api) -> None:
+    with_limits(api, per_minute=3, per_ip=50)
+    alice = await api.as_role()
+    for _ in range(3):
+        assert (await alice.get(ME)).status_code == 200
+    assert (await alice.get(ME)).status_code == 429  # her own limit still applies
+
+
+async def test_requests_without_credentials_are_counted_once_per_address(api: Api) -> None:
+    with_limits(api, per_minute=2, per_ip=50)
+    client = api.client()
+    assert [(await client.get(ME)).status_code for _ in range(3)] == [401, 401, 429]
+
+
 async def test_login_has_its_own_stricter_limit(api: Api) -> None:
     with_limits(api, per_minute=100, login=2)
     user = await api.create_user()
@@ -100,7 +139,7 @@ async def test_health_probes_are_never_limited(api: Api) -> None:
 
 async def test_memory_limiter_reports_remaining_budget() -> None:
     clock = FakeClock()
-    limiter = InMemoryApiRateLimiter(clock)
+    limiter = InMemoryApiRateLimiter(1000, clock)
     first = await limiter.hit("k", 2, 60)
     second = await limiter.hit("k", 2, 60)
     third = await limiter.hit("k", 2, 60)

@@ -438,3 +438,26 @@ async def test_a_dead_run_can_be_deleted_but_a_live_one_cannot(api: Api) -> None
     assert (await client.delete(f"{BASE}/{case['id']}")).status_code == 409
     api.clock.advance(seconds=3600)
     assert (await client.delete(f"{BASE}/{case['id']}")).status_code == 204
+
+
+# ------------------------------------------------------------------- B12: who owns a duplicate
+async def test_a_duplicate_belongs_to_whoever_makes_it_not_to_the_original_owner(api: Api) -> None:
+    from uuid import UUID
+
+    analyst = await api.create_user(Role.ANALYST)
+    admin = await api.create_user(Role.ADMIN)
+    analyst_client = await api.login(analyst)
+    case = await new_investigation(analyst_client)
+
+    copy = await (await api.login(admin)).post(f"{BASE}/{case['id']}/duplicate")
+
+    assert copy.status_code == 201
+    async with api.uow_factory() as uow:
+        original = await uow.investigations.get(UUID(case["id"]))
+        duplicate = await uow.investigations.get(UUID(copy.json()["id"]))
+    assert original is not None
+    assert duplicate is not None
+    assert original.owner_id == analyst.id
+    assert duplicate.owner_id == admin.id
+    # ...so the analyst does not see the admin's copy
+    assert (await analyst_client.get(f"{BASE}/{duplicate.id}")).status_code == 404

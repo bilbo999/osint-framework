@@ -17,6 +17,7 @@ from app.api.deps import (
     Writer,
     actor_of,
 )
+from app.domain.errors import ResourceNotFoundError
 from app.schemas.collector import (
     ApiKeyPut,
     CollectorRead,
@@ -26,7 +27,6 @@ from app.schemas.collector import (
 )
 from app.schemas.common import ERROR_RESPONSES, Page
 from app.schemas.investigation import ScanAccepted
-from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/collectors", tags=["collectors"], responses=ERROR_RESPONSES)
 
@@ -82,7 +82,22 @@ async def delete_api_key(name: str, admin: Admin, services: ServicesDep) -> Coll
     return await services.collectors.delete_api_key(name, actor=actor_of(admin))
 
 
-@router.post("/{name}/run", response_model=ScanAccepted, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/{name}/run",
+    response_model=ScanAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Run one collector over an investigation",
+    description=(
+        "Queues a run of ONE collector over the investigation that owns `target_id`.\n\n"
+        "**Scope: the whole investigation.** `target_id` only says which investigation to run; "
+        "the collector then runs on EVERY target of that investigation it supports (including "
+        "pivot targets), not just on `target_id`. To limit the scope, add the targets to a "
+        "separate investigation.\n\n"
+        "Refused with 422 if the collector is disabled or supports none of the investigation's "
+        "targets (nothing changes), and with 409 if the investigation is already queued or "
+        "running."
+    ),
+)
 async def run_collector(
     name: str,
     body: CollectorRunRequest,
@@ -92,10 +107,6 @@ async def run_collector(
     services: ServicesDep,
     queue: JobQueueDep,
 ) -> ScanAccepted:
-    """Queues a run of just this collector over the investigation of `target_id`.
-
-    The run covers every target of that investigation the collector supports (see ADR-022).
-    """
     await services.collectors.get(name)
     target = await uow.targets.get(body.target_id)
     if target is None:

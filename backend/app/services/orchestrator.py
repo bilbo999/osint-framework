@@ -35,13 +35,13 @@ from app.core import metrics
 from app.core.config import AppConfig, CollectorsConfig
 from app.db.uow import UnitOfWork
 from app.domain.enums import CollectorRunStatus, FindingType, InvestigationStatus, TargetType
+from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.finding import Finding
 from app.domain.records import AuditEvent
 from app.domain.target import Target
 from app.scoring.confidence import ConfidenceRunner
 from app.scoring.exposure import ExposureRunner
 from app.services.correlation import CorrelationRunner
-from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.services.persistence import FindingPersister
 from app.services.progress import RUN_STARTED_ACTION as RUN_STARTED_ACTION
 from app.services.progress import SCAN_REQUESTED_ACTION, CollectorProgress, ProgressService

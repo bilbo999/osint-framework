@@ -67,6 +67,7 @@ class GraphStore(Protocol):
     async def delete_relationships(
         self, investigation_id: UUID, relationship_ids: Sequence[UUID]
     ) -> None: ...
+    async def delete_entities(self, investigation_id: UUID, entity_ids: Sequence[UUID]) -> None: ...
     async def delete_investigation(self, investigation_id: UUID) -> None: ...
     async def clear(self) -> None: ...
     async def neighbors(
@@ -215,6 +216,18 @@ class Neo4jGraphStore:
                 cypher.delete_relationships_query(),
                 ids=ids,
                 investigation_id=str(investigation_id),
+            )
+
+        await self._write(work)
+
+    async def delete_entities(self, investigation_id: UUID, entity_ids: Sequence[UUID]) -> None:
+        if not entity_ids:
+            return
+        ids = [str(i) for i in entity_ids]
+
+        async def work(tx: AsyncManagedTransaction) -> None:
+            await tx.run(
+                cypher.delete_entities_query(), ids=ids, investigation_id=str(investigation_id)
             )
 
         await self._write(work)
@@ -396,6 +409,16 @@ class InMemoryGraphStore:
             entry = self._edges.get(rid)
             if entry is not None and entry[0] == investigation_id:
                 del self._edges[rid]
+
+    async def delete_entities(self, investigation_id: UUID, entity_ids: Sequence[UUID]) -> None:
+        gone = {i for i in entity_ids if i in self._nodes and self._nodes[i][0] == investigation_id}
+        for entity_id in gone:
+            del self._nodes[entity_id]
+        self._edges = {
+            k: v
+            for k, v in self._edges.items()
+            if v[1].source not in gone and v[1].target not in gone
+        }
 
     async def delete_investigation(self, investigation_id: UUID) -> None:
         self._nodes = {k: v for k, v in self._nodes.items() if v[0] != investigation_id}

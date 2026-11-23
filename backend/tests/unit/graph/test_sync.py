@@ -91,6 +91,7 @@ def test_operation_names_match_the_writers() -> None:
     assert sync_module.OP_UPSERT_ENTITY == correlation.OP_UPSERT_ENTITY
     assert sync_module.OP_UPSERT_RELATIONSHIP == correlation.OP_UPSERT_RELATIONSHIP
     assert sync_module.OP_DELETE_RELATIONSHIP == correlation.OP_DELETE_RELATIONSHIP
+    assert sync_module.OP_DELETE_ENTITY == correlation.OP_DELETE_ENTITY
     assert sync_module.OP_DELETE_INVESTIGATION == investigations.DELETE_INVESTIGATION_OPERATION
 
 

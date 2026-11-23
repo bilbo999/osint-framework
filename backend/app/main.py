@@ -22,6 +22,18 @@ from app.graph.driver import close_driver, create_driver_if_configured
 
 log = structlog.get_logger(__name__)
 
+API_DESCRIPTION = """OSINT exposure analysis over public sources.
+
+**Roles.** `admin`: everything, including users and collector settings. `analyst`: creates and runs
+investigations and sees ONLY their own (other people's are `404`, not `403`). `viewer`: read-only
+access to EVERY investigation, deliberately: it is the role for auditors and reviewers, and it
+includes the personal data those investigations hold (findings, entities, and raw evidence through
+`GET /evidence/{id}`). Grant it as you would grant access to all the cases (ADR-027).
+
+**Provenance.** Every datum carries `provenance_kind`; `INFERRED` and `CORRELATED` are inferences,
+never observations.
+"""
+
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -59,7 +71,9 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.job_queue = None
         if redis is not None:
             await redis.aclose()
-            application.state.rate_limiter = InMemoryApiRateLimiter()
+            application.state.rate_limiter = InMemoryApiRateLimiter(
+                application.state.config.settings.security.api_rate_limit_max_tracked_keys
+            )
         engine = application.state.engine
         if engine is not None:
             await engine.dispose()
@@ -74,6 +88,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     application = FastAPI(
         title=cfg.settings.app.name,
         version=__version__,
+        description=API_DESCRIPTION,
         openapi_url=f"{prefix}/openapi.json",
         docs_url=f"{prefix}/docs",
         redoc_url=f"{prefix}/redoc",
@@ -81,7 +96,9 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     )
     application.state.config = cfg
     application.state.clock = lambda: datetime.now(UTC)
-    application.state.rate_limiter = InMemoryApiRateLimiter()
+    application.state.rate_limiter = InMemoryApiRateLimiter(
+        cfg.settings.security.api_rate_limit_max_tracked_keys
+    )
     application.state.services_cache = None
     application.state.job_queue = None
     application.state.graph_store = None

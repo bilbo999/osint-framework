@@ -9,10 +9,10 @@ from fastapi import APIRouter, Query, Response
 
 from app.api.deps import GraphDep, ResourcesDep, UowDep
 from app.domain.enums import EntityType
+from app.domain.errors import ResourceNotFoundError
 from app.graph.export import to_cytoscape, to_graphml
 from app.schemas.common import ERROR_RESPONSES
 from app.schemas.graph import GraphRead
-from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/graph", tags=["graph"], responses=ERROR_RESPONSES)
 

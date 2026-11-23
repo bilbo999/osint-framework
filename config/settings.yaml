@@ -50,7 +50,9 @@ security:
   session_absolute_timeout_hours: 24
   csrf_header_name: X-CSRF-Token
   password_min_length: 12
-  api_rate_limit_per_minute: 120
+  api_rate_limit_per_minute: 120    # per credential (token, session) or, without one, per IP
+  api_ip_rate_limit_per_minute: 1200  # per IP over all its credentials: bounds cookie rotation
+  api_rate_limit_max_tracked_keys: 100000
   login_rate_limit_per_minute: 10
   api_token_prefix: osk_
 

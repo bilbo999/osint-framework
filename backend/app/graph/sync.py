@@ -32,10 +32,17 @@ log = structlog.get_logger(__name__)
 OP_UPSERT_ENTITY = "upsert_entity"
 OP_UPSERT_RELATIONSHIP = "upsert_relationship"
 OP_DELETE_RELATIONSHIP = "delete_relationship"
+OP_DELETE_ENTITY = "delete_entity"
 OP_DELETE_INVESTIGATION = "delete_investigation"
 
 KNOWN_OPERATIONS = frozenset(
-    {OP_UPSERT_ENTITY, OP_UPSERT_RELATIONSHIP, OP_DELETE_RELATIONSHIP, OP_DELETE_INVESTIGATION}
+    {
+        OP_UPSERT_ENTITY,
+        OP_UPSERT_RELATIONSHIP,
+        OP_DELETE_RELATIONSHIP,
+        OP_DELETE_ENTITY,
+        OP_DELETE_INVESTIGATION,
+    }
 )
 
 
@@ -139,12 +146,23 @@ class GraphSyncService:
         relationship_events = [
             e for e in events if e.operation in (OP_UPSERT_RELATIONSHIP, OP_DELETE_RELATIONSHIP)
         ]
+        entity_delete_events = [e for e in events if e.operation == OP_DELETE_ENTITY]
         investigations_deleted = {
             e.investigation_id for e in events if e.operation == OP_DELETE_INVESTIGATION
         }
 
         async with self._uow_factory() as uow:
             entities = {e.id: e for e in await uow.entities.get_many(entity_ids)}
+            # Same rule as for relationships: an entity row that no longer exists means "delete"
+            # (a later upsert of the same id that found its row is a re-creation, and wins).
+            alive = {
+                e.id
+                for e in await uow.entities.get_many({e.aggregate_id for e in entity_delete_events})
+            }
+            entity_gone: dict[UUID, list[UUID]] = defaultdict(list)
+            for event in entity_delete_events:
+                if event.aggregate_id not in alive:
+                    entity_gone[event.investigation_id].append(event.aggregate_id)
             relationships = {
                 r.id: r
                 for r in await uow.relationships.get_many(
@@ -172,6 +190,8 @@ class GraphSyncService:
             await self._store.upsert_relationships(list(relationships.values()))
             for investigation_id, ids in gone.items():
                 await self._store.delete_relationships(investigation_id, ids)
+            for investigation_id, ids in entity_gone.items():
+                await self._store.delete_entities(investigation_id, ids)
             for investigation_id in investigations_deleted:
                 await self._store.delete_investigation(investigation_id)
                 # Nothing of a deleted investigation may remain, not even its own events.

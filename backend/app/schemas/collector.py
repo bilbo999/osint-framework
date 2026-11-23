@@ -72,7 +72,13 @@ class ApiKeyPut(BaseModel):
 class CollectorRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    target_id: UUID
+    target_id: UUID = Field(
+        description=(
+            "A target of the investigation to run on. It identifies the INVESTIGATION only: the "
+            "run covers every target of that investigation the collector supports, not just this "
+            "one (ADR-022)."
+        )
+    )
 
 
 class CollectorRunRead(BaseModel):
