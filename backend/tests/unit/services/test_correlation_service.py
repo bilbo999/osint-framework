@@ -24,6 +24,7 @@ from app.domain.entity import Conflict
 from app.domain.enums import CollectorRunStatus
 from app.domain.records import Entity, Relationship
 from app.schemas.investigation import TargetCreate
+from app.scoring.confidence import CONFIDENCE_FACTORS_KEY, ConfidenceService
 from app.services.correlation import (
     CORRELATION_RUN_ACTION,
     OP_DELETE_RELATIONSHIP,
@@ -306,3 +307,33 @@ async def test_an_investigation_without_findings_is_a_noop(
     assert result.relationships == []
     assert result.conflicts == []
     assert result.corroborations == {}
+
+
+async def test_the_confidence_step_does_not_make_the_next_correlation_rewrite_rows(
+    service: CorrelationService,
+    app_config: AppConfig,
+    investigation_service: InvestigationService,
+    persister: FindingPersister,
+    uow_factory: Callable[[], UnitOfWork],
+) -> None:
+    """Phase 7 stores `confidence` and `confidence_factors` on what correlation wrote. Those are
+    recomputed every run; they must not make the stored rows look different (review 1, M6)."""
+    inv, target = await new_investigation(investigation_service)
+    await store(persister, target, specs_example(inv, target))
+    confidence = ConfidenceService(uow_factory, app_config.scoring, clock=lambda: FIXED_NOW)
+
+    await service.run(inv)
+    await confidence.run(inv)
+    after_confidence = await snapshot(uow_factory, inv)
+    assert after_confidence.relationships
+    assert all(CONFIDENCE_FACTORS_KEY in r.metadata for r in after_confidence.relationships)
+
+    await service.run(inv)  # same findings
+
+    after_second = await snapshot(uow_factory, inv)
+    assert after_second == after_confidence  # nothing rewritten, nothing re-queued for the graph
+    async with uow_factory() as uow:
+        events, _ = await uow.audit.search(limit=50, action=CORRELATION_RUN_ACTION)
+    written = [e.details["written"] for e in events]
+    assert len(written) == 2
+    assert {"entities": 0, "relationships": 0, "conflicts": 0} in written  # the second run

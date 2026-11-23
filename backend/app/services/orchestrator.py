@@ -63,6 +63,12 @@ PIVOT_TARGET_TYPES: dict[FindingType, TargetType] = {
 }
 
 
+def _is_excluded_domain(domain: str, excluded: Sequence[str]) -> bool:
+    """True for an excluded domain or any subdomain of it (`mail.gmail.com`)."""
+    host = domain.lower().rstrip(".")
+    return any(host == d or host.endswith(f".{d}") for d in excluded)
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -346,10 +352,16 @@ class InvestigationOrchestrator:
         if parent.pivot_depth >= execution.max_pivot_depth:
             return
         pivot_types = set(execution.pivot_finding_types)
+        excluded = [d.lower() for d in execution.pivot_exclude_domains]
         children: list[Target] = []
         for finding in findings:
             target_type = PIVOT_TARGET_TYPES.get(finding.type)
             if target_type is None or finding.type not in pivot_types:
+                continue
+            if target_type is TargetType.DOMAIN and _is_excluded_domain(
+                finding.normalized_value, excluded
+            ):
+                log.debug("pivot_skipped_generic_domain", finding_type=finding.type.value)
                 continue
             key = _target_key(target_type, finding.normalized_value)
             if key in state.known_targets:

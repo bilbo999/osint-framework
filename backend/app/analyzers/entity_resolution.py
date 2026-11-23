@@ -293,6 +293,12 @@ class EntityResolver:
         ]
         context: set[str] = set()
         names: list[str] = []
+        # Independent sources of what the entity IS (its own findings): the sources of the
+        # attributes hanging from it say nothing about a pair, and what the user typed is not
+        # an independent source (ADR-021 (2)).
+        own_sources = {
+            f.source for f in (run.by_id[fid] for fid in entity.finding_ids) if not f.is_user_seed
+        }
         for fid in related:
             finding = run.by_id[fid]
             context.add(f"d:{finding.id}")
@@ -310,7 +316,7 @@ class EntityResolver:
             entity.type,
             entity.normalized_value,
             context_keys=context,
-            sources=entity.sources,
+            sources=own_sources,
             profile_names=names,
             generic_email_providers=self._cfg.generic_email_providers,
         )

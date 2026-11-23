@@ -2,10 +2,19 @@
 
     string_similarity  how alike the compared strings are (algorithm from the config)
     shared_context     they share a target, evidence, a derivation, or a non-generic e-mail domain
-    source_diversity   how many independent sources back the pair (distinct sources / saturation)
-    cross_reference    e-mail local part == username, or a name that matches a profile display name
+    source_diversity   how many independent sources report the pair's own findings
+                       (distinct sources / saturation); what the user typed never counts
+    cross_reference    evidence from OUTSIDE the two strings: a person's name that matches the
+                       display name of a profile (ADR-025)
 
-The weighted sum is the `MatchScore`; the weights come from `entity_resolution.feature_weights`.
+Every feature measures a different thing. In particular the equality of an e-mail local part and
+a username is measured ONCE, by `string_similarity`: repeating it in `cross_reference` or letting
+enriched attributes inflate `source_diversity` made a bare handle match (`info@x.org` / `info`)
+reach `link_threshold` with no context at all (review 1, M1).
+
+The weighted sum is the `MatchScore`; the weights come from `entity_resolution.feature_weights`
+(config validation keeps `string_similarity + source_diversity` weights below `link_threshold`:
+similarity alone can never link).
 """
 
 from __future__ import annotations
@@ -38,10 +47,9 @@ class EntityProfile:
     type: EntityType
     compact: str
     spaced: str
-    email_local: str | None
-    username_handle: str | None
     email_domain: str | None  # None for generic providers: they are not evidence of anything
     context_keys: frozenset[str]
+    #: independent sources of the entity's OWN findings (not of its attributes, not user input)
     sources: frozenset[str]
     profile_names: frozenset[str] = field(default_factory=frozenset)
 
@@ -67,8 +75,6 @@ def build_profile(
         type=entity_type,
         compact=compact(handle),
         spaced=" ".join(words(normalized_value)),
-        email_local=compact(handle) if entity_type is EntityType.EMAIL else None,
-        username_handle=compact(handle) if entity_type is EntityType.USERNAME else None,
         email_domain=domain,
         context_keys=frozenset(context_keys),
         sources=frozenset(sources),
@@ -112,13 +118,6 @@ def compute_source_diversity(left: EntityProfile, right: EntityProfile, saturati
     return min(1.0, len(left.sources | right.sources) / saturation)
 
 
-def _handles_match(left: EntityProfile, right: EntityProfile) -> bool:
-    for mail, user in ((left, right), (right, left)):
-        if mail.email_local and user.username_handle and mail.email_local == user.username_handle:
-            return True
-    return False
-
-
 def _name_matches_profile(
     name: EntityProfile, other: EntityProfile, cfg: EntityResolutionSection
 ) -> bool:
@@ -133,8 +132,6 @@ def _name_matches_profile(
 def compute_cross_reference(
     left: EntityProfile, right: EntityProfile, cfg: EntityResolutionSection
 ) -> float:
-    if _handles_match(left, right):
-        return 1.0
     if _name_matches_profile(left, right, cfg) or _name_matches_profile(right, left, cfg):
         return 1.0
     return 0.0

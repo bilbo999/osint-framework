@@ -249,6 +249,14 @@ class ConfidenceService:
                     update={
                         "confidence": breakdown.value,
                         "metadata": {**rel.metadata, CONFIDENCE_FACTORS_KEY: factors},
+                        # The correlation weighs each piece of evidence with its finding's
+                        # confidence: keep them in step so the next correlation finds them equal.
+                        "evidence": [
+                            e.model_copy(
+                                update={"weight": confidence_of.get(e.finding_id, e.weight)}
+                            )
+                            for e in rel.evidence
+                        ],
                     }
                 )
                 if updated != rel:

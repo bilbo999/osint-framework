@@ -12,6 +12,7 @@ from app.analyzers.features import (
     compute_cross_reference,
     compute_shared_context,
     compute_source_diversity,
+    compute_string_similarity,
     score_pair,
     string_similarity,
     weighted_score,
@@ -90,13 +91,15 @@ def test_generic_mail_providers_are_not_context(cfg: EntityResolutionSection) ->
     assert compute_shared_context(corp_a, corp_b) == 1.0
 
 
-def test_cross_reference_email_local_part_equals_username(cfg: EntityResolutionSection) -> None:
+def test_an_email_local_part_equal_to_a_username_is_measured_once(
+    cfg: EntityResolutionSection,
+) -> None:
+    """The equality of the handles is `string_similarity`; `cross_reference` must not repeat it."""
     email = profile(EntityType.EMAIL, "john.smith@gmail.com", cfg)
     username = profile(EntityType.USERNAME, "johnsmith", cfg)
-    other = profile(EntityType.USERNAME, "jsmith99", cfg)
-    assert compute_cross_reference(email, username, cfg) == 1.0
-    assert compute_cross_reference(username, email, cfg) == 1.0
-    assert compute_cross_reference(email, other, cfg) == 0.0
+    assert compute_string_similarity(email, username, cfg.similarity_algorithm) == 1.0
+    assert compute_cross_reference(email, username, cfg) == 0.0
+    assert compute_cross_reference(username, email, cfg) == 0.0
 
 
 def test_cross_reference_person_name_matches_profile_display_name(
@@ -132,3 +135,33 @@ def test_string_similarity_alone_never_reaches_the_link_threshold(
     perfect_name_only = {"string_similarity": 1.0, "shared_context": 0.0}
     assert weighted_score(perfect_name_only, cfg.feature_weights) < cfg.link_threshold
     assert math.isclose(sum(cfg.feature_weights.values()), 1.0)
+
+
+def test_a_bare_handle_match_stays_below_the_link_threshold(cfg: EntityResolutionSection) -> None:
+    """`info@example.org` and `info`: identical strings, three sources, NO context or reference."""
+    email = profile(EntityType.EMAIL, "info@example.org", cfg, sources=("hibp", "dns", "gravatar"))
+    username = profile(EntityType.USERNAME, "info", cfg, sources=("github_api",))
+
+    match = score_pair(email, username, cfg)
+
+    assert match.features["string_similarity"] == 1.0
+    assert match.features["shared_context"] == 0.0
+    assert match.features["cross_reference"] == 0.0
+    assert match.features["source_diversity"] == 1.0  # even with every source saturated
+    assert cfg.review_threshold <= match.score < cfg.link_threshold  # a hidden candidate only
+
+
+def test_the_same_pair_links_once_some_context_backs_it(cfg: EntityResolutionSection) -> None:
+    email = profile(EntityType.EMAIL, "info@example.org", cfg, context=("t:1",), sources=("hibp",))
+    username = profile(EntityType.USERNAME, "info", cfg, context=("t:1",), sources=("github_api",))
+
+    assert score_pair(email, username, cfg).score >= cfg.link_threshold
+
+
+def test_similarity_and_sources_alone_can_never_link(cfg: EntityResolutionSection) -> None:
+    weights = cfg.feature_weights
+    assert weights["string_similarity"] + weights["source_diversity"] < cfg.link_threshold
+    best_without_context = weighted_score(
+        {"string_similarity": 1.0, "shared_context": 0.0, "source_diversity": 1.0}, weights
+    )
+    assert best_without_context < cfg.link_threshold

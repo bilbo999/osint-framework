@@ -22,6 +22,22 @@ execution:
   investigation_timeout_seconds: 900
   max_pivot_depth: 1                # 0 = never create child targets from findings
   pivot_finding_types: [domain, email, username, ip_address]
+  # Shared mailbox providers: investigating persona@gmail.com must not scan gmail.com. The very
+  # same list feeds entity_resolution.generic_email_providers (YAML anchor, defined here first).
+  pivot_exclude_domains: &generic_providers
+    - gmail.com
+    - googlemail.com
+    - outlook.com
+    - hotmail.com
+    - live.com
+    - yahoo.com
+    - icloud.com
+    - me.com
+    - proton.me
+    - protonmail.com
+    - aol.com
+    - gmx.com
+    - mail.com
   max_findings_per_collector: 5000  # hard cap; extra findings are dropped with a warning
   progress_poll_interval_seconds: 2
 
@@ -53,29 +69,18 @@ entity_resolution:
   never_auto_merge_entity_types: [person, organization, username]
   similarity_algorithm: jaro_winkler
   feature_weights:                  # must sum to 1.0
-    string_similarity: 0.50
-    shared_context: 0.20            # co-occurrence in the same evidence / target
-    source_diversity: 0.15          # number of independent sources
-    cross_reference: 0.15           # e.g. email local-part == username
+    # string_similarity + source_diversity must stay below link_threshold: a handle that merely
+    # looks alike (info@x.org / info) is only a candidate until some context backs it (ADR-025).
+    string_similarity: 0.45
+    shared_context: 0.33            # co-occurrence in the same evidence / target / own domain
+    source_diversity: 0.07          # independent sources of the pair's own findings
+    cross_reference: 0.15           # person name == profile display name (evidence outside the strings)
   link_threshold: 0.75              # >= creates POSSIBLY_SAME_AS relationship
-  review_threshold: 0.50            # [review, link) stored as hidden candidate; below discarded
+  review_threshold: 0.40            # [review, link) stored as hidden candidate; below discarded
   max_candidates_per_entity: 50
   source_diversity_saturation: 3    # source_diversity = min(1, distinct sources / this)
   # A shared mailbox provider says nothing about who owns a domain: never used as context.
-  generic_email_providers:
-    - gmail.com
-    - googlemail.com
-    - outlook.com
-    - hotmail.com
-    - live.com
-    - yahoo.com
-    - icloud.com
-    - me.com
-    - proton.me
-    - protonmail.com
-    - aol.com
-    - gmx.com
-    - mail.com
+  generic_email_providers: *generic_providers   # one list (see execution.pivot_exclude_domains)
   # One true value per subject: different values from different sources => a conflict
   # (both are kept and shown). value_from = metadata keys tried in order ($value = normalized_value), empty => normalized_value;
   # compare_within = metadata key that must match for two findings to be comparable.

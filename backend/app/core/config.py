@@ -74,6 +74,10 @@ class ExecutionSection(_Strict):
     investigation_timeout_seconds: PositiveFloat
     max_pivot_depth: Annotated[int, Field(ge=0, le=3)]
     pivot_finding_types: list[FindingType]
+    #: Domains (and their subdomains) that are never turned into child targets: a shared mailbox
+    #: provider says nothing about the person behind an address (shares the list of
+    #: `entity_resolution.generic_email_providers` in settings.yaml).
+    pivot_exclude_domains: list[str] = Field(default_factory=list)
     max_findings_per_collector: PositiveInt
     progress_poll_interval_seconds: PositiveFloat
 
@@ -137,6 +141,17 @@ class EntityResolutionSection(_Strict):
             raise ValueError("entity_resolution.feature_weights must sum to 1.0")
         if self.review_threshold >= self.link_threshold:
             raise ValueError("review_threshold must be lower than link_threshold")
+        # Similarity (plus the number of sources) alone must never link two entities: a context
+        # (shared target/evidence/domain) or a cross reference has to add to it (ADR-025).
+        without_context = sum(
+            self.feature_weights.get(name, 0.0)
+            for name in ("string_similarity", "source_diversity")
+        )
+        if without_context >= self.link_threshold:
+            raise ValueError(
+                "entity_resolution.feature_weights: string_similarity + source_diversity "
+                "must be lower than link_threshold (similarity alone must not link)"
+            )
         overlap = set(self.auto_merge_entity_types) & set(self.never_auto_merge_entity_types)
         if overlap:
             raise ValueError(f"entity types both auto-merge and never-merge: {sorted(overlap)}")

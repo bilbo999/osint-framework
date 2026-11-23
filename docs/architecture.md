@@ -493,6 +493,37 @@ check` sin deriva, `downgrade`/`upgrade`, tests de integración de scoring y cor
 deduplicación), T2 reforzado (`scores[0].exposure == scores[1].exposure`), casos de deduplicación, filtro de colector (golden
 con una regla modificada y configuración real) y etiquetas en la API.
 
+### ADR-025 — Revisión 1 (lote 3): pivots, entity resolution y correlación (corrige ADR-018, ADR-019 (1) y la definición de features de la Fase 5)
+Corrige A1, M1, M6 y T4 de `docs/review/review-fase-1-8.md`.
+(1) *Pivots (A1).* Nueva clave `execution.pivot_exclude_domains`: ni esos dominios ni sus subdominios se convierten en targets
+hijo (`_pivot` del orquestador). Es la **misma lista** que `entity_resolution.generic_email_providers` (ancla YAML en
+`settings.yaml`, una sola fuente): investigar `persona@gmail.com` sigue reportando el finding `domain: gmail.com` (DERIVED) pero ya
+no lanza DNS/RDAP/TLS/crt.sh contra `gmail.com` ni puntúa su infraestructura como exposición de la persona.
+(2) *Features de ER sin doble conteo (M1).* `string_similarity` es la única que mide la igualdad email-local-part == username;
+`cross_reference` pasa a ser **solo** evidencia externa a las cadenas (nombre de persona ≈ display name de un perfil). Esto
+**cambia la definición de la Fase 5** (que incluía el handle en `cross_reference`); es la desviación consciente. `source_diversity`
+usa las fuentes independientes de los **findings propios** de cada entidad (`entity.finding_ids`), ya no las de sus atributos
+(un email enriquecido por dns/gravatar/hibp saturaba el factor) y nunca cuenta lo que tecleó el usuario (ADR-021 (2)).
+(3) *Calibrado.* Pesos: `string_similarity 0.45`, `shared_context 0.33`, `source_diversity 0.07`, `cross_reference 0.15` (antes
+0.50/0.20/0.15/0.15); `review_threshold` 0.50 → 0.40; `link_threshold` sigue en 0.75. Invariante validada al cargar la
+configuración: `string_similarity + source_diversity < link_threshold` (la similitud sola, con cualquier nº de fuentes, nunca
+enlaza: máximo 0.52). Resultados: `info@example.org` ↔ `info` sin contexto pasa de 0.80 (enlazaba) a 0.52 (candidato oculto);
+con el mismo target (contexto) ≈0.80–0.83 y enlaza; el ejemplo de SPECS §8 (`John Smith`, `john.smith@gmail.com`, `johnsmith`,
+`example.com`) sigue produciendo relaciones CORRELATED entre persona, email y usuario (≈0.83) —por compartir target— y ninguna con
+el dominio; las mismas cadenas en targets distintos no enlazan. El umbral de revisión baja porque, sin contexto, solo un
+parecido casi exacto llega a 0.40 (candidatos ocultos, acotados por `max_candidates_per_entity`).
+(4) *Correlación idempotente (M6).* `CorrelationService` compara entidades y relaciones ignorando lo que escribe la Fase 7:
+`confidence`, `metadata.confidence_factors` y (relaciones) los `weight` de `evidence`, que son la confidence del finding.
+`ConfidenceService` ahora mantiene esos pesos al día, de modo que la siguiente correlación los encuentra iguales. Una segunda
+ejecución sobre los mismos findings no reescribe filas ni encola eventos de outbox (restituye ADR-019 (1)); lo que sí cambie
+(findings nuevos) se reescribe y la confidence lo recalcula después.
+(5) *Test de pipeline con collectors reales (T4).* `tests/unit/services/test_real_collectors_pipeline.py`: `email_basics`,
+`dns_records`, `rdap_ip` y `phone_basics` reales sobre un `FakeResolver` y `respx`: email de gmail sin target hijo (y control con
+dominio de empresa que sí pivota), el titular de la red de una IP no puntúa como `identity.organization`, 3 ejecuciones ⇒ mismo
+total, y un teléfono tecleado no puntúa.
+(6) *Pendiente.* Los pesos y umbrales de ER siguen siendo heurísticos; el recalibrado se validó con los casos de SPECS §8 y
+`info@`↔`info`, no con datos reales. Las reglas de scoring inalcanzables (ADR-024 (4)) no cambian.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

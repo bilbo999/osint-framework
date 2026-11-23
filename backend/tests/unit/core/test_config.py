@@ -130,3 +130,24 @@ def test_functional_attribute_rejects_unknown_finding_type() -> None:
     data["entity_resolution"]["functional_attributes"] = [{"name": "x", "finding_type": "nope"}]
     with pytest.raises(ValidationError):
         SettingsConfig.model_validate(data)
+
+
+def test_pivots_skip_the_same_providers_the_resolver_ignores(app_config: AppConfig) -> None:
+    settings = app_config.settings
+    assert "gmail.com" in settings.execution.pivot_exclude_domains
+    assert (
+        settings.execution.pivot_exclude_domains
+        == settings.entity_resolution.generic_email_providers
+    )
+
+
+def test_similarity_and_sources_alone_must_not_reach_the_link_threshold() -> None:
+    data = _yaml("settings.yaml")
+    data["entity_resolution"]["feature_weights"] = {
+        "string_similarity": 0.60,
+        "shared_context": 0.15,
+        "source_diversity": 0.15,
+        "cross_reference": 0.10,
+    }
+    with pytest.raises(ValueError, match="similarity alone must not link"):
+        SettingsConfig.model_validate(data)

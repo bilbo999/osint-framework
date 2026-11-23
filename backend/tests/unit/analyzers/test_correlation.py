@@ -366,3 +366,101 @@ def test_canonical_value() -> None:
     assert canonical_value("  ACME  ") == "acme"
     assert canonical_value("2027-01-01T00:00:00Z") == canonical_value("2027-01-01T01:00:00+01:00")
     assert canonical_value("2027-13-45xx") == "2027-13-45xx"
+
+
+# ------------------------------------------------------------------ review 1, M1 (bare handles)
+def _info_pair(inv: UUID, *, same_target: bool) -> list[Finding]:
+    """`info@example.org` (enriched by three sources) and the username `info`."""
+    mail_target, user_target = (uuid4(), uuid4()) if not same_target else (t := uuid4(), t)
+    mailbox = (EntityType.EMAIL, "info@example.org", RelationType.ASSOCIATED_WITH)
+    return [
+        finding(inv, FT.EMAIL, "info@example.org", source="hibp", target_id=mail_target),
+        # attributes of the mailbox from other sources: they must not count as sources of the PAIR
+        finding(
+            inv, FT.EMAIL_VALIDATION, "valid", source="dns", target_id=mail_target, hint=mailbox
+        ),
+        finding(
+            inv,
+            FT.GRAVATAR_PROFILE,
+            "abc123",
+            source="gravatar",
+            target_id=mail_target,
+            hint=mailbox,
+        ),
+        finding(inv, FT.USERNAME, "info", source="github_api", target_id=user_target),
+    ]
+
+
+def test_a_bare_handle_match_is_only_a_hidden_candidate(cfg: EntityResolutionSection) -> None:
+    resolution, result = run(cfg, _info_pair(uuid4(), same_target=False))
+
+    assert result.relationships == []  # no link: nothing but the string backs it
+    [candidate] = resolution.candidates
+    assert candidate.features["string_similarity"] == 1.0
+    assert candidate.features["shared_context"] == 0.0
+    assert candidate.features["cross_reference"] == 0.0
+    assert candidate.features["source_diversity"] == pytest.approx(
+        2 / cfg.source_diversity_saturation
+    )
+    assert cfg.review_threshold <= candidate.score < cfg.link_threshold
+
+
+def test_the_same_handles_on_the_same_target_do_link(cfg: EntityResolutionSection) -> None:
+    _, result = run(cfg, _info_pair(uuid4(), same_target=True))
+
+    [link] = result.relationships
+    assert link.type is RelationType.POSSIBLY_SAME_AS
+    assert link.provenance_kind is ProvenanceKind.CORRELATED  # still an inference
+
+
+def test_what_the_user_typed_is_not_an_independent_source_of_a_pair(
+    cfg: EntityResolutionSection,
+) -> None:
+    inv, t = uuid4(), uuid4()
+    findings = [
+        finding(
+            inv,
+            FT.EMAIL,
+            "ann.lee@example.org",
+            source="seed_pivot",
+            target_id=t,
+            metadata={"origin": "user_seed"},
+        ),
+        finding(
+            inv,
+            FT.USERNAME,
+            "annlee",
+            source="seed_pivot",
+            target_id=t,
+            metadata={"origin": "user_seed"},
+        ),
+    ]
+
+    [candidate] = EntityResolver(cfg).resolve(findings).candidates
+
+    assert candidate.features["source_diversity"] == 0.0
+
+
+def test_specs_example_links_come_from_context_not_from_the_strings_alone(
+    cfg: EntityResolutionSection,
+) -> None:
+    findings = specs_example(uuid4())
+    resolution, result = run(cfg, findings)
+    value_of = {e.id: e.normalized_value for e in resolution.entities}
+    linked = {
+        frozenset({value_of[r.source_entity_id], value_of[r.target_entity_id]})
+        for r in result.relationships
+    }
+
+    assert frozenset({"John Smith", "johnsmith"}) in linked
+    assert frozenset({"john.smith@gmail.com", "johnsmith"}) in linked
+    for match in resolution.candidates:
+        if match.score >= cfg.link_threshold:
+            assert (
+                match.features["shared_context"] == 1.0 or match.features["cross_reference"] == 1.0
+            )
+
+    # the same findings without their shared target: strings alone, nothing is linked
+    scattered = [f.model_copy(update={"target_id": uuid4()}) for f in findings]
+    _, alone = run(cfg, scattered)
+    assert alone.relationships == []

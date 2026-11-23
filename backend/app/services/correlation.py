@@ -3,7 +3,9 @@
 Idempotent: entity, relationship and conflict ids are deterministic (see app.domain.entity),
 so a second run over the same findings finds every row already stored and changes nothing; it
 only writes what is new or different, and every write also queues a `graph_outbox` event
-(ADR-004) in the same transaction.
+(ADR-004) in the same transaction. What the confidence step (Phase 7) stores afterwards, the
+`confidence` of entities and relationships and `metadata.confidence_factors`, is not part of the
+comparison: it is recomputed on every run, so it must not make a stored row look "different".
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from app.repositories.outbox import (
     entity_upsert_event,
     relationship_upsert_event,
 )
+from app.scoring.confidence import CONFIDENCE_FACTORS_KEY
 from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 
 log = structlog.get_logger(__name__)
@@ -154,9 +157,7 @@ class CorrelationService:
             )
             if previous is None:
                 await uow.entities.add(record)
-            elif previous.model_dump(exclude={"updated_at"}) == record.model_dump(
-                exclude={"updated_at"}
-            ):
+            elif _entity_content(previous) == _entity_content(record):
                 continue
             else:
                 await uow.entities.update(record)
@@ -177,7 +178,7 @@ class CorrelationService:
             )
             if previous is None:
                 await uow.relationships.add(record)
-            elif previous.model_dump() == record.model_dump():
+            elif _relationship_content(previous) == _relationship_content(record):
                 continue
             else:
                 await uow.relationships.update(record)
@@ -226,6 +227,20 @@ class CorrelationService:
             await uow.conflicts.delete(conflict_id)
             written += 1
         return written
+
+
+def _entity_content(entity: Entity) -> dict[str, object]:
+    """What correlation decides about an entity (not its timestamps nor the Phase 7 confidence)."""
+    return entity.model_dump(exclude={"updated_at", "confidence"})
+
+
+def _relationship_content(relationship: Relationship) -> dict[str, object]:
+    """What correlation decides about a relationship (not the Phase 7 confidence and factors)."""
+    content = relationship.model_dump(exclude={"confidence", "metadata"})
+    content["metadata"] = {
+        key: value for key, value in relationship.metadata.items() if key != CONFIDENCE_FACTORS_KEY
+    }
+    return content
 
 
 def _entity_record(
