@@ -57,6 +57,8 @@ class AppSection(_Strict):
     environment: Literal["development", "test", "production"]
     api_prefix: str = "/api/v1"
     cors_origins: list[str] = Field(default_factory=list)
+    default_page_size: PositiveInt = 100
+    max_page_size: PositiveInt = 500
 
 
 class LoggingSection(_Strict):

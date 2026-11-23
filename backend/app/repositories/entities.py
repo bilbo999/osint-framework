@@ -45,6 +45,29 @@ class EntityRepository(BaseRepository):
         )
         return [entity_to_domain(r) for r in result]
 
+    async def search(
+        self,
+        investigation_id: UUID,
+        *,
+        types: set[EntityType] | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[Entity], int]:
+        where = [EntityRow.investigation_id == investigation_id]
+        if types:
+            where.append(EntityRow.type.in_(sorted(types)))
+        total = await self._session.scalar(
+            sa.select(sa.func.count()).select_from(EntityRow).where(*where)
+        )
+        result = await self._session.scalars(
+            sa.select(EntityRow)
+            .where(*where)
+            .order_by(EntityRow.created_at, EntityRow.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [entity_to_domain(r) for r in result], int(total or 0)
+
     async def list_by_investigation(
         self,
         investigation_id: UUID,

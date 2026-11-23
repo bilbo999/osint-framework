@@ -28,3 +28,6 @@ class ReportRepository(BaseRepository):
             .order_by(ReportRow.created_at, ReportRow.id)
         )
         return [report_to_domain(r) for r in result]
+
+    async def delete(self, report_id: UUID) -> None:
+        await self._session.execute(sa.delete(ReportRow).where(ReportRow.id == report_id))

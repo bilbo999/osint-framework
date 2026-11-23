@@ -9,6 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.audit import AuditRepository
 from app.repositories.collector_runs import CollectorRunRepository
+from app.repositories.collector_settings import (
+    CollectorOverrideRepository,
+    CollectorSecretRepository,
+)
 from app.repositories.conflicts import ConflictRepository
 from app.repositories.entities import EntityRepository
 from app.repositories.evidence import EvidenceRepository
@@ -20,6 +24,7 @@ from app.repositories.reports import ReportRepository
 from app.repositories.scores import ScoreRepository
 from app.repositories.sources import SourceRepository
 from app.repositories.targets import TargetRepository
+from app.repositories.users import ApiTokenRepository, SessionRepository, UserRepository
 
 
 class UnitOfWork:
@@ -45,6 +50,11 @@ class UnitOfWork:
     collector_runs: CollectorRunRepository
     audit: AuditRepository
     outbox: OutboxRepository
+    users: UserRepository
+    sessions: SessionRepository
+    api_tokens: ApiTokenRepository
+    collector_overrides: CollectorOverrideRepository
+    collector_secrets: CollectorSecretRepository
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
@@ -66,6 +76,11 @@ class UnitOfWork:
         self.collector_runs = CollectorRunRepository(session)
         self.audit = AuditRepository(session)
         self.outbox = OutboxRepository(session)
+        self.users = UserRepository(session)
+        self.sessions = SessionRepository(session)
+        self.api_tokens = ApiTokenRepository(session)
+        self.collector_overrides = CollectorOverrideRepository(session)
+        self.collector_secrets = CollectorSecretRepository(session)
         return self
 
     async def __aexit__(

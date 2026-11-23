@@ -29,3 +29,7 @@ class TargetRepository(BaseRepository):
             .order_by(TargetRow.pivot_depth, TargetRow.created_at, TargetRow.id)
         )
         return [target_to_domain(r) for r in result]
+
+    async def delete(self, target_id: UUID) -> None:
+        """Remove one target. Its findings keep existing (their target_id becomes NULL)."""
+        await self._session.execute(sa.delete(TargetRow).where(TargetRow.id == target_id))

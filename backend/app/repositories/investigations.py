@@ -32,6 +32,37 @@ class InvestigationRepository(BaseRepository):
         )
         return [investigation_to_domain(r) for r in result]
 
+    async def list_page(
+        self, *, owner_id: UUID | None = None, limit: int = 100, offset: int = 0
+    ) -> tuple[list[Investigation], int]:
+        """Page of investigations (newest first) and the total; `owner_id` restricts to one owner."""
+        where = [InvestigationRow.owner_id == owner_id] if owner_id is not None else []
+        total = await self._session.scalar(
+            sa.select(sa.func.count()).select_from(InvestigationRow).where(*where)
+        )
+        result = await self._session.scalars(
+            sa.select(InvestigationRow)
+            .where(*where)
+            .order_by(InvestigationRow.created_at.desc(), InvestigationRow.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [investigation_to_domain(r) for r in result], int(total or 0)
+
+    async def update_details(
+        self, investigation_id: UUID, *, name: str | None, description: str | None, now: datetime
+    ) -> None:
+        values: dict[str, object] = {"updated_at": now}
+        if name is not None:
+            values["name"] = name
+        if description is not None:
+            values["description"] = description
+        await self._session.execute(
+            sa.update(InvestigationRow)
+            .where(InvestigationRow.id == investigation_id)
+            .values(**values)
+        )
+
     async def list_ids(self) -> list[UUID]:
         result = await self._session.scalars(
             sa.select(InvestigationRow.id).order_by(

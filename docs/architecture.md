@@ -382,6 +382,64 @@ correlación de fases previas siguen verdes).
   si dos scores comparten `created_at` (solo ocurre con reloj congelado). (c) Ningún analyzer emite aún findings
   INFERRED/CORRELATED; su `entity_match` está implementado y probado, pero solo se ejercita en tests.
 
+### ADR-022 — Fase 8: API REST, autenticación y auditoría (decisiones de implementación y desviaciones)
+(1) *Autenticación.* Cookie de sesión opaca (`HttpOnly; Secure; SameSite=Strict`, 256 bits, solo su SHA-256 en
+`user_sessions`) o `Authorization: Bearer osk_…`. **El Bearer manda sobre la cookie** (uno inválido es 401, nunca cae a
+la cookie), lo que hace coherente que el CSRF solo se exija a las peticiones con cookie. Caducidad por inactividad
+(`session_idle_timeout_minutes`, ventana deslizante) y absoluta (`session_absolute_timeout_hours`) comprobadas con el reloj
+inyectable; una sesión caducada se borra. Login: un usuario inexistente/inactivo se verifica contra un hash señuelo (misma
+respuesta, tiempo comparable) y el argon2 corre en `asyncio.to_thread`. Un token **no puede crear tokens** (solo una sesión).
+(2) *CSRF sin estado.* `csrf = sha256("csrf:" + token_de_sesión)`: no se almacena ni necesita `OSINT_SECRET_KEY` (un atacante
+que no puede leer la cookie `HttpOnly` no puede calcularlo). Se devuelve en el login y en una cookie legible
+`<cookie>_csrf`; se exige en POST/PUT/PATCH/DELETE con sesión (login exento).
+(3) *Rate limit.* Ventana fija de 60 s por credencial (digest) o IP, y límite propio de login por IP; Redis en producción
+(`INCR`+`EXPIRE`, **fail-open** si Redis cae) y memoria en tests. `/health*` y `/metrics` exentos. La IP es `request.client`
+(no se confía en `X-Forwarded-For`): tras un proxy hará falta una lista de proxies de confianza.
+(4) *Autorización.* admin: todo; analyst: solo **sus** investigaciones (lectura y escritura; 404 en las ajenas, nunca 403);
+viewer: **lectura de todas** y ningún cambio (403 en escritura). Colecciones de recursos hijos (findings, evidencia, scores…)
+heredan la regla de su investigación.
+(5) *Errores.* Todo error es `application/problem+json` (RFC 9457) con `type: urn:osint:problem:<slug>`, `request_id` y, en
+422, la lista de campos **sin eco del valor enviado**. Los errores inesperados son un 500 genérico (la traza va al log).
+(6) *Auditoría.* Toda operación mutante y todo login (éxito/fallo) escribe en `audit_log` con `actor = user:<id>`; el login
+fallido guarda un digest del email tecleado (un fallo típico es pegar la contraseña en el campo email), nunca contraseñas,
+tokens ni claves. Las filas ligadas a una investigación desaparecen con ella (borrado total, Fase 2): solo sobrevive
+`investigation.deleted`.
+(7) *Collectors.* `collector_overrides` (enabled/timeout/rate limit; `null` en el PATCH quita el override) se fusionan **sobre**
+`collectors.yaml`; `collector_secrets` guarda la clave cifrada con Fernet más `last4` (vacío si la clave es corta). El entorno
+manda sobre la BD. El worker lee ambas cosas al inicio de **cada** ejecución (`CollectorRuntimeProvider`), así que un cambio
+aplica sin reiniciar. Sin `OSINT_ENCRYPTION_KEY`, guardar una clave es 503 (nunca se guarda en claro).
+(8) *Respuestas.* `is_synthetic` en todo DTO (el de la investigación para lo que no lo trae; el export lo activa también si algún
+finding es sintético). `Evidence.content` solo en `GET /evidence/{id}`; el export lo incluye únicamente si
+`reports.include_raw_evidence`. Los findings exponen `is_fact`/`is_inference`; las relaciones, `is_inference`. Sin camino entre dos
+entidades: 200 con `found:false`. Sin score aún: 404. Nombres de esquema `Page_<Item>_` verificados estables en OpenAPI.
+(9) *Verificación (2026-11-23).* PostgreSQL real: `0004` sube/baja/sube y `alembic check` sin deriva; flujo completo de la API
+(login, CRUD, scan inline, JSONB, borrado en cascada, claves cifradas) en `test_api_postgres.py`. Arranque real con `uvicorn`:
+39 paths `/api/v1` (47 operaciones), `/health/ready` ok, login con cookie endurecida. 802 tests, ruff, black, mypy y
+`npm run build` en verde.
+
+**Desviaciones respecto a `phase-08.md`** (las marcadas ⚠ contradicen directamente lo planeado):
+- ⚠ La migración se llama `0004_auth_and_overrides.py`, no `0003_…`: el `0003` ya lo ocupa `score_contributions` (Fase 7).
+- ⚠ `POST /collectors/{name}/run {target_id}` **no limita la ejecución a ese target**: encola el collector sobre todos los targets
+  compatibles de la investigación del target. Acotarlo exige ampliar `JobQueue`, `InvestigationRunner` y la firma del job arq
+  (contratos de las Fases 3/7 que la fase no autoriza a cambiar). Decisión abierta: añadir `target_ids` a esos tres contratos.
+- ⚠ Se tocaron firmas públicas existentes aunque la fase no lo indicaba (todo aditivo, con valores por defecto): `InvestigationService`
+  gana `actor`/`owner_id` (kw-only) y `update`/`remove_target`/`request_scan`; `InvestigationOrchestrator` gana `runtime=`;
+  `progress()` delega en el nuevo `ProgressService` y `CollectorProgress`/`RUN_STARTED_ACTION` viven en `services/progress.py`
+  (se reexportan desde `orchestrator`, los tests antiguos no cambian). Motivo: la API no tiene orquestador y no puede construir uno.
+- ⚠ `viewer` lee **todas** las investigaciones (la fase dice "viewer lectura" y a la vez "404 para ajenas"; no pueden cumplirse a
+  la vez sin un mecanismo de compartir que la fase no define). Ver (4).
+- ⚠ Se añadió configuración no prevista: `app.default_page_size` y `app.max_page_size` (la fase daba "máx 500" como literal, y la regla
+  de CLAUDE.md exige límites en YAML); `investigations.owner_id` pasa a FK a `users` (`ON DELETE SET NULL`, con índice).
+- Añadidos no listados: `app/api/rate_limit.py`, `app/services/{access,progress}.py`, `app/domain/auth.py`, `app/reports/base.py`
+  (contrato `ReportRenderer`: sin renderer, `POST /reports` y `/download` dan 501), repos `users.py`/`collector_settings.py`,
+  `GET /auth/tokens`, `OSINT_ADMIN_PASSWORD` para `osint admin create-user` no interactivo (`getpass` ignora stdin en un pipe) y
+  helpers de test (`tests/unit/api/{harness,helpers}.py`). Los tests por recurso se agruparon (entities+relationships, scores+reports+audit).
+- `OSINT_SECRET_KEY` sigue sin usarse (ver 2); el export de grafo y `graph/{id}` devuelven elementos Cytoscape, no `Subgraph`.
+- Riesgos: (a) `/metrics` no autentica: debe quedar solo en la red de monitorización; (b) cada petición con sesión escribe
+  `last_seen_at`; (c) un `timeout_seconds` por override mayor que el máximo de `collectors.yaml` se topa con el timeout del cliente
+  HTTP compartido (se fija al arrancar el worker) hasta reiniciarlo; (d) `POST /scan` con `InlineJobQueue` bloquea hasta terminar (solo
+  tests y `--local`); (e) sin lista de proxies de confianza el rate limit cuenta la IP del proxy (ver 3).
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

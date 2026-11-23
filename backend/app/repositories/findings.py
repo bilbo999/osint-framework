@@ -8,7 +8,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
-from app.domain.enums import FindingType
+from app.domain.enums import FindingType, ProvenanceKind
 from app.domain.finding import Finding
 from app.domain.score import ConfidenceBreakdown, FindingScoring
 from app.models import FindingRow
@@ -45,6 +45,66 @@ class FindingRepository(BaseRepository):
         stmt = stmt.order_by(FindingRow.timestamp, FindingRow.id).limit(limit).offset(offset)
         result = await self._session.scalars(stmt)
         return [finding_to_domain(r) for r in result]
+
+    async def search(
+        self,
+        investigation_id: UUID,
+        *,
+        types: set[FindingType] | None = None,
+        min_confidence: float = 0.0,
+        provenance: ProvenanceKind | None = None,
+        source: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[Finding], int]:
+        """Filtered page of findings and the total number matching the filters."""
+        where = [
+            FindingRow.investigation_id == investigation_id,
+            FindingRow.confidence >= min_confidence,
+        ]
+        if types:
+            where.append(FindingRow.type.in_(sorted(types)))
+        if provenance is not None:
+            where.append(FindingRow.provenance_kind == provenance)
+        if source is not None:
+            where.append(FindingRow.source == source)
+        total = await self._session.scalar(
+            sa.select(sa.func.count()).select_from(FindingRow).where(*where)
+        )
+        result = await self._session.scalars(
+            sa.select(FindingRow)
+            .where(*where)
+            .order_by(FindingRow.timestamp, FindingRow.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [finding_to_domain(r) for r in result], int(total or 0)
+
+    async def scoring_for(self, finding_ids: Sequence[UUID]) -> dict[UUID, FindingScoring]:
+        """Confidence breakdown and severity of the given findings."""
+        if not finding_ids:
+            return {}
+        result = await self._session.execute(
+            sa.select(
+                FindingRow.id,
+                FindingRow.confidence,
+                FindingRow.confidence_factors,
+                FindingRow.severity,
+            ).where(FindingRow.id.in_(list(finding_ids)))
+        )
+        return {
+            row.id: FindingScoring(
+                finding_id=row.id,
+                confidence=row.confidence,
+                breakdown=(
+                    ConfidenceBreakdown.model_validate(row.confidence_factors)
+                    if row.confidence_factors
+                    else None
+                ),
+                severity=row.severity,
+            )
+            for row in result
+        }
 
     async def list_all(self, investigation_id: UUID) -> list[Finding]:
         """Every finding of the investigation, oldest first (no paging)."""

@@ -67,4 +67,5 @@ docker compose up --build                  # entorno completo (a partir de la Fa
 - Fase 4b (collectors de IP, email, username, URL, teléfono y semillas): completada (ver ADR-018). 
 - Fase 5 (entity resolution + motor de correlación): completada (ver ADR-019). 
 - Fase 6 (Neo4j + grafo: sync por outbox, consultas, export): completada (ver ADR-020).
-- Fase 7 (Exposure Score + Confidence: cálculo explicable dirigido por `scoring.yaml`): completada (ver ADR-021). Siguiente: `docs/phases/phase-08.md`.
+- Fase 7 (Exposure Score + Confidence: cálculo explicable dirigido por `scoring.yaml`): completada (ver ADR-021).
+- Fase 8 (API REST completa + autenticación + auditoría): completada (ver ADR-022; incluye desviaciones ⚠). Siguiente: `docs/phases/phase-09.md`.

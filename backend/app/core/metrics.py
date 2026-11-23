@@ -1,7 +1,7 @@
 """Prometheus metrics for collector execution (ADR-013).
 
 Labels are bounded sets (collector names, statuses): never target values or other user data.
-The `/metrics` endpoint that exposes the default registry arrives in Phase 8.
+`GET /metrics` (app.main) exposes the default registry.
 """
 
 from __future__ import annotations

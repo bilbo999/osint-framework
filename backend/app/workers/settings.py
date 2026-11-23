@@ -13,7 +13,7 @@ import structlog
 from arq import cron
 from arq.connections import RedisSettings
 
-from app.collectors.deps import DefaultDependencyFactory
+from app.collectors.deps import DefaultDependencyFactory, load_environment
 from app.collectors.registry import create_registry
 from app.collectors.resilience import (
     CircuitBreakerRegistry,
@@ -30,6 +30,7 @@ from app.graph.store import Neo4jGraphStore
 from app.graph.sync import GraphSyncService
 from app.scoring.confidence import ConfidenceService
 from app.scoring.exposure import ExposureService
+from app.services.collector_admin import CollectorAdminService
 from app.services.correlation import CorrelationService
 from app.services.orchestrator import InvestigationOrchestrator
 from app.services.persistence import FindingPersister
@@ -73,6 +74,16 @@ async def startup(ctx: dict[str, Any]) -> None:
         correlation=CorrelationService(uow_factory, config.settings.entity_resolution),
         confidence=ConfidenceService(uow_factory, config.scoring),
         exposure=ExposureService(uow_factory, config.scoring, config.scoring_hash),
+        # Admin overrides (enable/timeout/rate limit) and API keys saved from the UI, read at the
+        # start of every run so a change applies without restarting the worker.
+        runtime=CollectorAdminService(
+            uow_factory,
+            registry,
+            config.collectors,
+            env=load_environment,
+            encryption_key=get_env_settings().encryption_key,
+            deps_factory=deps_factory,
+        ),
     )
     log.info("worker_started", collectors=registry.names())
 

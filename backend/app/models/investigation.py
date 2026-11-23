@@ -21,7 +21,9 @@ class InvestigationRow(Base):
     description: Mapped[str | None] = mapped_column(sa.Text)
     status: Mapped[InvestigationStatus] = mapped_column(enum_column(InvestigationStatus))
     is_synthetic: Mapped[bool] = mapped_column(sa.Boolean, default=False)
-    owner_id: Mapped[UUID | None] = mapped_column(sa.Uuid)  # FK to users arrives in Phase 8
+    owner_id: Mapped[UUID | None] = mapped_column(
+        sa.ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

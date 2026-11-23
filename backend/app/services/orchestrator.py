@@ -31,7 +31,7 @@ from app.collectors.base import Collector
 from app.collectors.registry import CollectorRegistry, DependencyFactory
 from app.collectors.resilience import CollectorOutcome, ResilientExecutor
 from app.core import metrics
-from app.core.config import AppConfig
+from app.core.config import AppConfig, CollectorsConfig
 from app.db.uow import UnitOfWork
 from app.domain.enums import CollectorRunStatus, FindingType, InvestigationStatus, TargetType
 from app.domain.finding import Finding
@@ -42,10 +42,11 @@ from app.scoring.exposure import ExposureRunner
 from app.services.correlation import CorrelationRunner
 from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.services.persistence import FindingPersister
+from app.services.progress import RUN_STARTED_ACTION as RUN_STARTED_ACTION
+from app.services.progress import CollectorProgress, ProgressService
 
 log = structlog.get_logger(__name__)
 
-RUN_STARTED_ACTION = "investigation.run_started"
 RUN_FINISHED_ACTION = "investigation.run_finished"
 PERSISTENCE_FAILED = "persistence_failed"
 ORCHESTRATOR_ERROR = "orchestrator_error"
@@ -67,14 +68,16 @@ def _utc_now() -> datetime:
 
 
 @dataclass(frozen=True, slots=True)
-class CollectorProgress:
-    """One row of the progress bar (SPECS.md §22). PENDING = not finished (queued or running)."""
+class CollectorRuntime:
+    """Collector settings in force for one run: collectors.yaml with the admin overrides merged
+    over it, and the dependency factory that also knows the API keys saved from the UI."""
 
-    collector: str
-    target_id: UUID
-    status: CollectorRunStatus
-    findings: int
-    duration_seconds: float | None
+    config: CollectorsConfig
+    deps_factory: DependencyFactory
+
+
+class CollectorRuntimeProvider(Protocol):
+    async def load(self) -> CollectorRuntime: ...
 
 
 class InvestigationRunner(Protocol):
@@ -130,6 +133,7 @@ class InvestigationOrchestrator:
         correlation: CorrelationRunner | None = None,
         confidence: ConfidenceRunner | None = None,
         exposure: ExposureRunner | None = None,
+        runtime: CollectorRuntimeProvider | None = None,
     ) -> None:
         self._registry = registry
         self._executor = executor
@@ -141,6 +145,7 @@ class InvestigationOrchestrator:
         self._correlation = correlation
         self._confidence = confidence
         self._exposure = exposure
+        self._runtime = runtime
 
     # ------------------------------------------------------------------------------- run
     async def run(
@@ -159,9 +164,11 @@ class InvestigationOrchestrator:
             if investigation.status is InvestigationStatus.CLOSED:
                 raise InvestigationClosedError(investigation_id)
             targets = await uow.targets.list_by_investigation(investigation_id)
-        collectors = self._registry.build_enabled(
-            self._config.collectors, self._deps_factory, only=only
-        )
+        collectors_config, deps_factory = self._config.collectors, self._deps_factory
+        if self._runtime is not None:  # admin overrides and UI-saved API keys (Phase 8)
+            runtime = await self._runtime.load()
+            collectors_config, deps_factory = runtime.config, runtime.deps_factory
+        collectors = self._registry.build_enabled(collectors_config, deps_factory, only=only)
 
         execution = self._config.settings.execution
         state = _RunState(
@@ -417,45 +424,7 @@ class InvestigationOrchestrator:
 
     # -------------------------------------------------------------------------- progress
     async def progress(self, investigation_id: UUID) -> list[CollectorProgress]:
-        """One entry per (collector, target): the latest persisted run, plus PENDING entries
-        for planned pairs that have not finished while the investigation is queued/running.
-        Reads only the database, so any process (API or worker) can answer it."""
-        async with self._uow_factory() as uow:
-            investigation = await uow.investigations.get(investigation_id)
-            if investigation is None:
-                raise InvestigationNotFoundError(investigation_id)
-            targets = await uow.targets.list_by_investigation(investigation_id)
-            runs = await uow.collector_runs.list_by_investigation(investigation_id)
-            started = await uow.audit.latest_by_action(investigation_id, RUN_STARTED_ACTION)
-
-        latest = {(run.collector, run.target_id): run for run in runs}  # ordered by created_at
-        entries = [
-            CollectorProgress(
-                r.collector, r.target_id, r.status, r.findings_count, r.duration_seconds
-            )
-            for r in latest.values()
-        ]
-        if investigation.status in {InvestigationStatus.QUEUED, InvestigationStatus.RUNNING}:
-            planned = self._planned_collectors(started)
-            for name in planned:
-                collector_cls = self._registry.get(name)
-                for target in targets:
-                    if target.type in collector_cls.supported_targets and (
-                        (name, target.id) not in latest
-                    ):
-                        entries.append(
-                            CollectorProgress(name, target.id, CollectorRunStatus.PENDING, 0, None)
-                        )
-        order = {t.id: index for index, t in enumerate(targets)}
-        entries.sort(key=lambda e: (e.collector, order.get(e.target_id, len(order))))
-        return entries
-
-    def _planned_collectors(self, started: AuditEvent | None) -> list[str]:
-        names = started.details.get("collectors") if started else None
-        if isinstance(names, list):
-            return [n for n in names if isinstance(n, str) and n in self._registry]
-        return [
-            cls.name
-            for cls in self._registry.classes()
-            if self._config.collectors.resolve(cls.name).enabled
-        ]
+        """See `ProgressService` (the API uses the same code without an orchestrator)."""
+        return await ProgressService(
+            self._uow_factory, self._registry, self._config.collectors
+        ).progress(investigation_id)

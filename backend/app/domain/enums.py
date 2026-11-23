@@ -144,3 +144,11 @@ class Severity(StrEnum):
     MEDIUM = "medium"
     HIGH = "high"
     CRITICAL = "critical"
+
+
+class Role(StrEnum):
+    """Authorization role (ADR-005): viewer reads, analyst works on its own investigations."""
+
+    ADMIN = "admin"
+    ANALYST = "analyst"
+    VIEWER = "viewer"

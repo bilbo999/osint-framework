@@ -46,3 +46,32 @@ class AuditRepository(BaseRepository):
             .limit(1)
         )
         return audit_to_domain(row) if row else None
+
+    async def search(
+        self,
+        *,
+        action: str | None = None,
+        actor: str | None = None,
+        investigation_id: UUID | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[AuditEvent], int]:
+        """Newest first; every filter is optional."""
+        where = []
+        if action is not None:
+            where.append(AuditRow.action == action)
+        if actor is not None:
+            where.append(AuditRow.actor == actor)
+        if investigation_id is not None:
+            where.append(AuditRow.investigation_id == investigation_id)
+        total = await self._session.scalar(
+            sa.select(sa.func.count()).select_from(AuditRow).where(*where)
+        )
+        result = await self._session.scalars(
+            sa.select(AuditRow)
+            .where(*where)
+            .order_by(AuditRow.created_at.desc(), AuditRow.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [audit_to_domain(r) for r in result], int(total or 0)

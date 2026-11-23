@@ -7,6 +7,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
+from app.domain.enums import RelationType
 from app.domain.records import Relationship
 from app.models import RelationshipRow
 from app.repositories.base import BaseRepository
@@ -48,6 +49,33 @@ class RelationshipRepository(BaseRepository):
             .order_by(RelationshipRow.id)
         )
         return [relationship_to_domain(r) for r in result]
+
+    async def search(
+        self,
+        investigation_id: UUID,
+        *,
+        types: set[RelationType] | None = None,
+        min_confidence: float = 0.0,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[Relationship], int]:
+        where = [
+            RelationshipRow.investigation_id == investigation_id,
+            RelationshipRow.confidence >= min_confidence,
+        ]
+        if types:
+            where.append(RelationshipRow.type.in_(sorted(types)))
+        total = await self._session.scalar(
+            sa.select(sa.func.count()).select_from(RelationshipRow).where(*where)
+        )
+        result = await self._session.scalars(
+            sa.select(RelationshipRow)
+            .where(*where)
+            .order_by(RelationshipRow.created_at, RelationshipRow.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [relationship_to_domain(r) for r in result], int(total or 0)
 
     async def list_by_investigation(
         self, investigation_id: UUID, *, limit: int = 100, offset: int = 0
