@@ -91,6 +91,7 @@ graph:
   default_min_confidence: 0.0
   outbox_batch_size: 500
   sync_interval_seconds: 10         # worker drains graph_outbox this often (5-60 s)
+  outbox_retention_hours: 24        # processed outbox events older than this are deleted (0 = at once)
 
 reports:
   formats: [html, json, csv, pdf]

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import structlog
@@ -55,6 +55,7 @@ class GraphSyncService:
         self._uow_factory = uow_factory
         self._store = store
         self._batch_size = config.outbox_batch_size
+        self._retention = timedelta(hours=config.outbox_retention_hours)
         self._clock = clock
         self._schema_ready = False
 
@@ -83,8 +84,17 @@ class GraphSyncService:
                 cursor = max(e.id for e in events if e.id is not None)
                 applied += await self._process(events)
         except GraphUnavailableError as exc:
-            log.warning("graph_sync_unavailable", error=str(exc), applied=applied)
+            log.warning("graph_sync_unavailable", error=type(exc).__name__, applied=applied)
+        await self._purge_processed()
         return applied
+
+    async def _purge_processed(self) -> None:
+        """Processed events are only kept for `outbox_retention_hours` (no unbounded growth)."""
+        async with self._uow_factory() as uow:
+            removed = await uow.outbox.purge_processed(before=self._clock() - self._retention)
+            await uow.commit()
+        if removed:
+            log.info("graph_outbox_purged", removed=removed)
 
     async def _process(self, events: Sequence[OutboxEvent]) -> int:
         try:
@@ -117,7 +127,7 @@ class GraphSyncService:
         if event.id is None:
             return
         async with self._uow_factory() as uow:
-            await uow.outbox.mark_failed(event.id, error=f"{type(exc).__name__}: {exc}")
+            await uow.outbox.mark_failed(event.id, error=type(exc).__name__)
             await uow.commit()
 
     async def _apply(self, events: Sequence[OutboxEvent]) -> None:
@@ -164,6 +174,8 @@ class GraphSyncService:
                 await self._store.delete_relationships(investigation_id, ids)
             for investigation_id in investigations_deleted:
                 await self._store.delete_investigation(investigation_id)
+                # Nothing of a deleted investigation may remain, not even its own events.
+                await uow.outbox.delete_by_investigation(investigation_id)
 
             now = self._clock()
             for event in events:

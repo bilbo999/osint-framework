@@ -241,9 +241,7 @@ async def test_delete_removes_every_row_and_queues_graph_cleanup(
     await investigation_service.delete(inv.id)
 
     investigation_scoped = [
-        t.name
-        for t in Base.metadata.sorted_tables
-        if "investigation_id" in t.c and t.name != "graph_outbox"
+        t.name for t in Base.metadata.sorted_tables if "investigation_id" in t.c
     ]
     assert {"targets", "evidence", "findings", "entities", "relationships", "scores"} <= set(
         investigation_scoped
@@ -256,6 +254,8 @@ async def test_delete_removes_every_row_and_queues_graph_cleanup(
                 .select_from(table)
                 .where(table.c.investigation_id == inv.id)
             )
+            if name == "graph_outbox":
+                continue  # only the pending graph-cleanup event remains (checked below)
             assert count == 0, f"residual rows in {name}"
         assert (
             await session.scalar(
@@ -266,9 +266,57 @@ async def test_delete_removes_every_row_and_queues_graph_cleanup(
     async with uow_factory() as uow:
         assert await uow.investigations.get(keep.id) is not None
         (event,) = await uow.outbox.list_by_investigation(inv.id)
+        assert event.payload == {}  # no personal values survive in the outbox
         assert event.operation == "delete_investigation"
         assert event.aggregate_id == inv.id
         assert event.processed_at is None
         (audit,) = await uow.audit.list_by_action("investigation.deleted")
         assert audit.entity_id == inv.id
         assert audit.investigation_id is None
+
+
+async def test_delete_leaves_no_entity_values_in_the_outbox(
+    investigation_service: InvestigationService,
+    uow_factory: Callable[[], UnitOfWork],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.domain.records import Entity
+    from app.repositories.outbox import entity_upsert_event
+
+    inv = await investigation_service.create("doomed", None)
+    entity = Entity(
+        investigation_id=inv.id,
+        type=EntityType.EMAIL,
+        normalized_value="jroe@example.com",
+        display_name="Jane Roe",
+        created_at=FIXED_NOW,
+        updated_at=FIXED_NOW,
+    )
+    async with uow_factory() as uow:
+        await uow.entities.add(entity)
+        await uow.outbox.add(entity_upsert_event(entity, FIXED_NOW))
+        await uow.commit()
+
+    await investigation_service.delete(inv.id)
+
+    async with session_factory() as session:
+        rows = (await session.execute(sa.text("SELECT * FROM graph_outbox"))).all()
+    assert [r.operation for r in rows] == ["delete_investigation"]
+    assert "jroe@example.com" not in repr(rows)
+    assert "Jane Roe" not in repr(rows)
+
+
+async def test_a_running_investigation_cannot_be_deleted(
+    investigation_service: InvestigationService, uow_factory: Callable[[], UnitOfWork]
+) -> None:
+    from app.domain.enums import InvestigationStatus
+    from app.services.errors import InvestigationBusyError
+
+    inv = await investigation_service.create("busy", None)
+    async with uow_factory() as uow:
+        await uow.investigations.set_status(inv.id, InvestigationStatus.RUNNING, now=FIXED_NOW)
+        await uow.commit()
+
+    with pytest.raises(InvestigationBusyError):
+        await investigation_service.delete(inv.id)
+    assert (await investigation_service.get(inv.id)).id == inv.id

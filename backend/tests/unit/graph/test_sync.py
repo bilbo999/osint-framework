@@ -247,7 +247,7 @@ async def test_unknown_operation_fails_alone(
     assert await sync.drain() == 0
     (left,) = await pending(uow_factory)
     assert left.attempts == 1
-    assert "unknown outbox operation" in (left.last_error or "")
+    assert left.last_error == "ValueError"  # type only: messages could embed personal data
 
 
 async def test_relationship_event_alone_loads_its_endpoints(
@@ -408,3 +408,63 @@ async def test_rebuild_of_a_missing_investigation_just_clears_it(
 
 def test_relationship_alias_is_the_record_type() -> None:
     assert Relationship.__name__ == "Relationship"
+
+
+async def test_applying_a_deletion_removes_every_event_of_that_investigation(
+    sync: GraphSyncService,
+    uow_factory: Callable[[], UnitOfWork],
+    investigation_service: InvestigationService,
+) -> None:
+    data = await seed(uow_factory, investigation_service)
+    async with uow_factory() as uow:
+        await uow.outbox.add(
+            event(
+                sync_module.OP_DELETE_INVESTIGATION,
+                "investigation",
+                data.investigation_id,
+                data.investigation_id,
+            )
+        )
+        await uow.commit()
+
+    await sync.drain()
+
+    async with uow_factory() as uow:
+        assert await uow.outbox.list_by_investigation(data.investigation_id) == []
+
+
+async def test_processed_events_are_purged_after_the_retention(
+    uow_factory: Callable[[], UnitOfWork],
+    store: InMemoryGraphStore,
+    graph_config: GraphSection,
+    investigation_service: InvestigationService,
+) -> None:
+    from datetime import timedelta
+
+    data = await seed(uow_factory, investigation_service)
+    first = GraphSyncService(uow_factory, store, graph_config, clock=lambda: FIXED_NOW)
+    await first.drain()
+    async with uow_factory() as uow:
+        assert await uow.outbox.list_by_investigation(data.investigation_id)
+
+    later = FIXED_NOW + timedelta(hours=graph_config.outbox_retention_hours, minutes=1)
+    await GraphSyncService(uow_factory, store, graph_config, clock=lambda: later).drain()
+
+    async with uow_factory() as uow:
+        assert await uow.outbox.list_by_investigation(data.investigation_id) == []
+
+
+async def test_failed_events_keep_only_the_exception_type(
+    uow_factory: Callable[[], UnitOfWork],
+    graph_config: GraphSection,
+    investigation_service: InvestigationService,
+) -> None:
+    store = InMemoryGraphStore()
+    sync = GraphSyncService(uow_factory, store, graph_config, clock=lambda: FIXED_NOW)
+    inv = await investigation_service.create("case", None)
+    async with uow_factory() as uow:
+        await uow.outbox.add(event("explode jroe@example.com", "entity", inv.id, inv.id))
+        await uow.commit()
+    await sync.drain()
+    (left,) = await pending(uow_factory)
+    assert left.last_error == "ValueError"

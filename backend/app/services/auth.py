@@ -12,13 +12,15 @@ Rules (ADR-005, phase-08):
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from pydantic import JsonValue
+from pydantic import JsonValue, SecretStr
 
 from app.core.config import SecuritySection
 from app.core.security import (
@@ -82,10 +84,12 @@ class AuthService:
         uow_factory: Callable[[], UnitOfWork],
         security: SecuritySection,
         clock: Callable[[], datetime] = _utc_now,
+        email_digest_key: SecretStr | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._security = security
         self._clock = clock
+        self._digest_key = email_digest_key
 
     # ------------------------------------------------------------------------- login
     async def login(
@@ -104,7 +108,7 @@ class AuthService:
                     uow,
                     LOGIN_FAILED,
                     actor="anonymous",
-                    details={"email_sha256": hash_token(normalized)[:EMAIL_DIGEST_CHARS]},
+                    details=self._failed_login_details(normalized),
                     ip=ip,
                 )
                 await uow.commit()  # the failure is recorded even though we raise
@@ -125,6 +129,15 @@ class AuthService:
             await self._audit(uow, LOGIN_SUCCEEDED, actor=f"user:{user.id}", ip=ip)
             await uow.commit()
         return LoginResult(user=user, session_token=token)
+
+    def _failed_login_details(self, typed_email: str) -> dict[str, str]:
+        """A keyed digest of what was typed (a mistyped password often lands in the email field,
+        so a plain hash could be brute-forced offline). Without a key nothing is recorded."""
+        key = self._digest_key.get_secret_value() if self._digest_key else ""
+        if not key:
+            return {}
+        digest = hmac.new(key.encode(), typed_email.encode(), hashlib.sha256).hexdigest()
+        return {"email_hmac": digest[:EMAIL_DIGEST_CHARS]}
 
     async def logout(self, context: AuthContext) -> None:
         if context.via != "session":

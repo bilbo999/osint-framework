@@ -207,8 +207,12 @@ class InvestigationService:
     async def delete(self, investigation_id: UUID, *, actor: str = SYSTEM_ACTOR) -> None:
         """Delete EVERYTHING (DB cascade) and queue 'delete_investigation' for the graph."""
         async with self._uow_factory() as uow:
-            await self._get(uow, investigation_id)
+            investigation = await self._get(uow, investigation_id)
+            if investigation.status in _BUSY:
+                raise InvestigationBusyError(investigation_id)
             await uow.investigations.delete(investigation_id)
+            # Pending events carry no values, but they refer to rows that no longer exist.
+            await uow.outbox.delete_by_investigation(investigation_id)
             await uow.outbox.add(
                 OutboxEvent(
                     operation=DELETE_INVESTIGATION_OPERATION,

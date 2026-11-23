@@ -115,7 +115,12 @@ def get_services(request: Request) -> Services:
     env_provider: Callable[[], Mapping[str, str]] = getattr(state, "env_provider", load_environment)
     services = Services(
         uow_factory=uow_factory,
-        auth=AuthService(uow_factory, config.settings.security, clock),
+        auth=AuthService(
+            uow_factory,
+            config.settings.security,
+            clock,
+            email_digest_key=getattr(get_env_settings(), "secret_key", None),
+        ),
         users=UserService(uow_factory, config.settings.security, clock),
         investigations=InvestigationService(uow_factory, clock),
         exports=ExportService(uow_factory, config.settings.reports, clock),

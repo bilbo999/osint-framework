@@ -28,7 +28,8 @@ def database_url_from_env() -> str:
 def create_engine(url: str | None = None, *, echo: bool = False) -> AsyncEngine:
     """Create the async engine. SQLite gets foreign keys enabled so cascades work in tests."""
     url = url or database_url_from_env()
-    kwargs: dict[str, Any] = {"echo": echo}
+    # hide_parameters: SQL errors must never echo bound values (emails, names...) into logs.
+    kwargs: dict[str, Any] = {"echo": echo, "hide_parameters": True}
     is_sqlite = url.startswith("sqlite")
     if is_sqlite and (":memory:" in url or url.endswith("///")):
         kwargs.update(poolclass=StaticPool, connect_args={"check_same_thread": False})

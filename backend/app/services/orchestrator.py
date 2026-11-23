@@ -223,7 +223,7 @@ class InvestigationOrchestrator:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.error("correlation_failed", error=type(exc).__name__, detail=str(exc))
+            log.error("correlation_failed", error=type(exc).__name__)
 
     async def _score(self, state: _RunState) -> None:
         """Confidence, then Exposure Score (that order: the score reads the stored confidences).
@@ -240,7 +240,7 @@ class InvestigationOrchestrator:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.error("confidence_failed", error=type(exc).__name__, detail=str(exc))
+            log.error("confidence_failed", error=type(exc).__name__)
             return
         try:
             if self._exposure is not None:
@@ -248,7 +248,7 @@ class InvestigationOrchestrator:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.error("exposure_failed", error=type(exc).__name__, detail=str(exc))
+            log.error("exposure_failed", error=type(exc).__name__)
 
     def _schedule(self, state: _RunState, target: Target) -> None:
         group = state.task_group
@@ -311,7 +311,7 @@ class InvestigationOrchestrator:
                 await self._persister.persist(outcome, sources)
                 return outcome
             except Exception as exc:
-                log.error("collector_persist_failed", error=type(exc).__name__, detail=str(exc))
+                log.error("collector_persist_failed", error=type(exc).__name__)
             degraded = replace(
                 outcome,
                 status=CollectorRunStatus.ERROR,

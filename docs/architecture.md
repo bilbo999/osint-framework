@@ -440,6 +440,22 @@ entidades: 200 con `found:false`. Sin score aún: 404. Nombres de esquema `Page_
   HTTP compartido (se fija al arrancar el worker) hasta reiniciarlo; (d) `POST /scan` con `InlineJobQueue` bloquea hasta terminar (solo
   tests y `--local`); (e) sin lista de proxies de confianza el rate limit cuenta la IP del proxy (ver 3).
 
+### ADR-023 — Revisión 1 (lote 1): privacidad y borrado (sustituye a ADR-015 (3) en lo que toca al outbox)
+Corrige C2, M3, M8, T1 y B10 de `docs/review/review-fase-1-8.md`.
+(1) *Outbox sin datos personales.* `graph_outbox.payload` de entidades solo lleva `{"type"}` (el sync relee PostgreSQL por id,
+ADR-020 (1)); `last_error` guarda solo el nombre de la excepción. Migración `0005` vacía los payloads de entidad existentes,
+limpia `last_error` y elimina los eventos de investigaciones ya borradas (no es reversible a propósito).
+(2) *Borrado total.* `InvestigationService.delete` borra antes los eventos pendientes de esa investigación y encola solo
+`delete_investigation`; al aplicarlo, `GraphSyncService` borra también todas las filas del outbox de esa investigación (incluida
+la propia). Los eventos procesados se purgan tras `graph.outbox_retention_hours` (config nueva, 24 h; 0 = de inmediato).
+(3) *Borrar una investigación `QUEUED`/`RUNNING` ⇒ 409* (`InvestigationBusyError`): no se cancela el job arq.
+(4) *Logs.* El engine usa `hide_parameters=True` y los fallos de correlación/confidence/exposure/persistencia se loguean solo
+con el tipo de excepción.
+(5) *Login fallido.* El digest del email tecleado pasa de SHA-256 sin sal a HMAC-SHA-256 con `OSINT_SECRET_KEY` (clave que
+hasta ahora no se usaba); si no está configurada no se registra digest. El campo de auditoría se llama ahora `email_hmac`.
+(6) *Pendiente.* La migración `0004` no es ejecutable sobre SQLite (ALTER de constraints); las migraciones se verifican solo con
+PostgreSQL (la `0005` se probó con `upgrade`/`check`/`downgrade`/`upgrade` sobre `postgres:17-alpine`).
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

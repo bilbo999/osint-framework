@@ -148,6 +148,7 @@ class GraphSection(_Strict):
     default_min_confidence: Unit
     outbox_batch_size: PositiveInt
     sync_interval_seconds: Annotated[int, Field(ge=5, le=60)]
+    outbox_retention_hours: Annotated[int, Field(ge=0)]
 
 
 class ReportsSection(_Strict):

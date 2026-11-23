@@ -25,13 +25,9 @@ def entity_upsert_event(record: Entity, now: datetime) -> OutboxEvent:
         aggregate_type="entity",
         aggregate_id=record.id,
         investigation_id=record.investigation_id,
-        payload={
-            "type": record.type.value,
-            "normalized_value": record.normalized_value,
-            "display_name": record.display_name,
-            "confidence": record.confidence,
-            "is_synthetic": record.is_synthetic,
-        },
+        # No entity values: the outbox outlives the investigation and must never hold personal
+        # data. The sync re-reads the row by id (ADR-020 (1)).
+        payload={"type": record.type.value},
         created_at=now,
     )
 
@@ -76,6 +72,21 @@ class OutboxRepository(BaseRepository):
             .order_by(OutboxRow.id)
         )
         return [outbox_to_domain(r) for r in result]
+
+    async def delete_by_investigation(self, investigation_id: UUID) -> None:
+        """Remove every event of an investigation (it is being deleted for good)."""
+        await self._session.execute(
+            sa.delete(OutboxRow).where(OutboxRow.investigation_id == investigation_id)
+        )
+
+    async def purge_processed(self, *, before: datetime) -> int:
+        """Delete events processed before `before`; returns how many."""
+        result = await self._session.execute(
+            sa.delete(OutboxRow).where(
+                OutboxRow.processed_at.is_not(None), OutboxRow.processed_at < before
+            )
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
 
     async def mark_processed(self, event_id: int, *, at: datetime) -> None:
         await self._session.execute(
