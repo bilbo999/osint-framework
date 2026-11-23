@@ -107,6 +107,7 @@ async def run_collector(
         queue,
         collectors=[name],
         known_collectors=known,
+        enabled_collectors=await services.collectors.enabled_targets(),
         actor=actor_of(user),
     )
     current = await services.investigations.get(target.investigation_id)

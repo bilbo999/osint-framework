@@ -21,6 +21,8 @@ defaults:
     backoff_base_seconds: 0.5
     backoff_max_seconds: 10
     jitter: 0.5
+    # HTTP error statuses that are retried (any collector, plugins included); every other error
+    # status fails at once. 404 is an answer, not an error, and cannot be listed.
     retry_on_status: [429, 500, 502, 503, 504]
   circuit_breaker:
     failure_threshold: 5

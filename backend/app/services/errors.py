@@ -86,6 +86,11 @@ class ServiceValidationError(ServiceError):
     """A value is well-formed but not acceptable (HTTP 422)."""
 
 
+class NothingToRunError(ServiceValidationError):
+    """The requested scan would run no collector at all: none of the selected collectors is
+    enabled, or none supports any target of the investigation (HTTP 422)."""
+
+
 class FeatureUnavailableError(ServiceError):
     """The feature depends on something not configured (encryption key, renderer): HTTP 503/501."""
 

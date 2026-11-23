@@ -5,6 +5,10 @@ and closes the connection: it never sends application data (SPECS.md §33). Veri
 disabled (`CERT_NONE`, no hostname check) only so that the certificate can be read from any
 host, including expired/self-signed ones; the collector records whether validation would
 have failed instead of hiding it.
+
+The host is typed by the user, so it is resolved through a `NetworkGuard` first and the socket is
+opened to the validated public address (never to a name the stack would resolve again): a domain
+that points at 127.0.0.1 or at an internal host is refused (see `netguard`).
 """
 
 from __future__ import annotations
@@ -15,7 +19,9 @@ import socket
 import ssl
 from typing import Protocol
 
+from app.collectors.dns import DnspythonResolver
 from app.collectors.errors import CollectorTimeoutError, PermanentCollectorError
+from app.collectors.netguard import NetworkGuard, PublicNetworkGuard
 
 
 class NoCertificateError(PermanentCollectorError):
@@ -29,14 +35,18 @@ class TlsFetcher(Protocol):
 
 
 class SocketTlsFetcher:
+    def __init__(self, guard: NetworkGuard | None = None) -> None:
+        self._guard = guard or PublicNetworkGuard(DnspythonResolver())
+
     async def fetch_certificate(self, host: str, port: int, timeout: float) -> bytes:
+        address = await self._guard.resolve_public(host)  # NonPublicDestinationError: refused
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         writer: asyncio.StreamWriter | None = None
         try:
             _, opened = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=context, server_hostname=host),
+                asyncio.open_connection(address, port, ssl=context, server_hostname=host),
                 timeout=timeout,
             )
             writer = opened

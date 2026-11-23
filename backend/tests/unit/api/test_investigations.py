@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from httpx import AsyncClient
+
 from app.domain.enums import Role
 from app.services.investigations import DELETE_INVESTIGATION_OPERATION
 from tests.unit.api.conftest import Api
@@ -220,6 +222,7 @@ async def test_scan_failing_to_enqueue_does_not_leave_the_investigation_queued(a
 
     client = await api.as_role()
     case = await new_investigation(client)
+    await add_target(client, case["id"])
     api.app.state.job_queue = BrokenQueue()
     from httpx import ASGITransport, AsyncClient
 
@@ -326,3 +329,112 @@ async def test_mutations_are_audited_with_the_actor(api: Api) -> None:
     assert [(e.action, e.actor) for e in remaining] == [
         ("investigation.deleted", f"user:{analyst.id}")
     ]
+
+
+# ------------------------------------------------- B5: a scan that would run nothing is refused
+async def _status(client: AsyncClient, investigation_id: str) -> str:
+    return str((await client.get(f"{BASE}/{investigation_id}")).json()["status"])
+
+
+async def test_scan_without_any_target_is_refused_and_changes_nothing(api: Api) -> None:
+    client = await api.as_role()
+    case = await new_investigation(client)
+
+    response = await client.post(f"{BASE}/{case['id']}/scan")
+
+    assert response.status_code == 422
+    assert "supports any target" in response.json()["detail"]
+    assert await _status(client, case["id"]) == "draft"
+    assert not [e for e in await api.audit() if e.action == "investigation.scan_requested"]
+
+
+async def test_scan_whose_collectors_support_no_target_type_is_refused(api: Api) -> None:
+    client = await api.as_role()
+    case = await new_investigation(client)
+    await add_target(client, case["id"], "192.0.2.1", "ip_address")  # echo/keyed only do domains
+
+    response = await client.post(f"{BASE}/{case['id']}/scan")
+
+    assert response.status_code == 422
+    assert await _status(client, case["id"]) == "draft"
+
+
+async def test_running_a_disabled_collector_leaves_a_completed_investigation_alone(
+    api: Api,
+) -> None:
+    admin = await api.as_role(Role.ADMIN)
+    done = await scanned_investigation(admin)
+    investigation_id = done["investigation"]["id"]
+    assert await _status(admin, investigation_id) in {"completed", "completed_with_warnings"}
+    before = await _status(admin, investigation_id)
+    await admin.patch(f"{API}/collectors/echo", json={"enabled": False})
+
+    response = await admin.post(
+        f"{API}/collectors/echo/run", json={"target_id": done["target"]["id"]}
+    )
+
+    assert response.status_code == 422
+    assert "disabled" in response.json()["detail"]
+    assert await _status(admin, investigation_id) == before  # not FAILED, not QUEUED
+
+
+# ------------------------------------------------------- M5: a run whose worker died is expired
+async def _mark_running(api: Api, investigation_id: str) -> None:
+    from uuid import UUID
+
+    from app.domain.enums import InvestigationStatus
+
+    async with api.uow_factory() as uow:
+        await uow.investigations.set_status(
+            UUID(investigation_id), InvestigationStatus.RUNNING, now=api.clock()
+        )
+        await uow.commit()
+
+
+async def test_a_run_that_outlived_its_limit_can_be_scanned_again(api: Api) -> None:
+    client = await api.as_role()
+    case = await new_investigation(client)
+    await add_target(client, case["id"])
+    await _mark_running(api, case["id"])
+    execution = api.app.state.config.settings.execution
+    limit = execution.investigation_timeout_seconds + execution.stale_run_margin_seconds
+
+    api.clock.advance(seconds=limit - 1)  # still within its time: a worker may be on it
+    assert (await client.post(f"{BASE}/{case['id']}/scan")).status_code == 409
+    api.clock.advance(seconds=2)  # past the limit: the worker is gone
+    response = await client.post(f"{BASE}/{case['id']}/scan")
+
+    assert response.status_code == 202
+    expired = [e for e in await api.audit() if e.action == "investigation.run_expired"]
+    assert len(expired) == 1
+    requested = [e for e in await api.audit() if e.action == "investigation.scan_requested"]
+    assert requested[-1].details["previous_status"] == "failed"  # what the expiry made of it
+
+
+async def test_a_queued_investigation_never_expires(api: Api) -> None:
+    from uuid import UUID
+
+    from app.domain.enums import InvestigationStatus
+
+    client = await api.as_role()
+    case = await new_investigation(client)
+    await add_target(client, case["id"])
+    async with api.uow_factory() as uow:
+        await uow.investigations.set_status(
+            UUID(case["id"]), InvestigationStatus.QUEUED, now=api.clock()
+        )
+        await uow.commit()
+
+    api.clock.advance(hours=7)  # waiting behind other jobs is fine; re-queueing would run it twice
+
+    assert (await client.post(f"{BASE}/{case['id']}/scan")).status_code == 409
+
+
+async def test_a_dead_run_can_be_deleted_but_a_live_one_cannot(api: Api) -> None:
+    client = await api.as_role()
+    case = await new_investigation(client)
+    await _mark_running(api, case["id"])
+
+    assert (await client.delete(f"{BASE}/{case['id']}")).status_code == 409
+    api.clock.advance(seconds=3600)
+    assert (await client.delete(f"{BASE}/{case['id']}")).status_code == 204

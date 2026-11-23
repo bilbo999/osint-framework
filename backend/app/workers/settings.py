@@ -32,15 +32,21 @@ from app.scoring.confidence import ConfidenceService
 from app.scoring.exposure import ExposureService
 from app.services.collector_admin import CollectorAdminService
 from app.services.correlation import CorrelationService
+from app.services.investigations import InvestigationService, stale_after_of
 from app.services.orchestrator import InvestigationOrchestrator
 from app.services.persistence import FindingPersister
-from app.workers.jobs import run_investigation, sync_graph
+from app.workers.jobs import expire_stale_runs, run_investigation, sync_graph
 
 log = structlog.get_logger(__name__)
 
-#: arq kills a job after `job_timeout`; the orchestrator must hit its own
-#: `investigation_timeout_seconds` first so it can close the run gracefully.
-JOB_TIMEOUT_GRACE_SECONDS = 60
+
+def job_timeout_seconds() -> int:
+    """arq kills a job after this; the orchestrator must hit its own `investigation_timeout_seconds`
+    first so it can close the run gracefully. The grace is half of `stale_run_margin_seconds`: a run
+    is declared dead only after the full margin, so one arq could still be running is never
+    expired."""
+    execution = get_config().settings.execution
+    return int(execution.investigation_timeout_seconds + execution.stale_run_margin_seconds / 2)
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -64,6 +70,9 @@ async def startup(ctx: dict[str, Any]) -> None:
             uow_factory, Neo4jGraphStore(graph_driver), config.settings.graph
         )
     ctx["deps_factory"] = deps_factory
+    ctx["investigations"] = InvestigationService(
+        uow_factory, stale_after=stale_after_of(config.settings.execution)
+    )
     ctx["orchestrator"] = InvestigationOrchestrator(
         registry=registry,
         executor=executor,
@@ -106,17 +115,17 @@ def _sync_seconds() -> set[int]:
 
 
 class WorkerSettings:
-    functions: ClassVar[list[Any]] = [run_investigation, sync_graph]
-    # Periodic drain: events queued while Neo4j was down are applied when it comes back.
+    functions: ClassVar[list[Any]] = [run_investigation, sync_graph, expire_stale_runs]
     cron_jobs: ClassVar[list[Any]] = [
-        cron(sync_graph, second=_sync_seconds(), run_at_startup=True, unique=True)
+        # Periodic drain: events queued while Neo4j was down are applied when it comes back.
+        cron(sync_graph, second=_sync_seconds(), run_at_startup=True, unique=True),
+        # Runs whose worker died stay RUNNING forever otherwise: free them (once a minute).
+        cron(expire_stale_runs, second={0}, run_at_startup=True, unique=True),
     ]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(get_env_settings().redis_url)
-    job_timeout = int(get_config().settings.execution.investigation_timeout_seconds) + (
-        JOB_TIMEOUT_GRACE_SECONDS
-    )
+    job_timeout = job_timeout_seconds()
     # A job interrupted by a worker restart is not re-run: it would duplicate findings.
     # The orchestrator marks the investigation FAILED when it is cancelled.
     max_tries = 1

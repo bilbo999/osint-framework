@@ -154,6 +154,7 @@ async def scan_investigation(
         queue,
         collectors=body.collectors if body else None,
         known_collectors=registry.names(),
+        enabled_collectors=await services.collectors.enabled_targets(),
         actor=actor_of(user),
     )
     current = await services.investigations.get(investigation_id)

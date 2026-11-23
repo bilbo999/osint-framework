@@ -17,11 +17,17 @@ import httpx
 
 from app.collectors.errors import (
     CollectorTimeoutError,
-    PermanentCollectorError,
-    RateLimitedError,
+    HttpPermanentError,
+    HttpRateLimitedError,
+    HttpTransientError,
+    TargetInputError,
     TransientCollectorError,
 )
 from app.core.config import HttpSection
+
+#: Request extension: the caller reads the body itself (`read_capped`), e.g. only its first KiB.
+#: The shared client then caps nothing eagerly, so a huge page is never pulled in full.
+STREAM_BODY = "osint_stream_body"
 
 
 def build_http_client(
@@ -35,14 +41,16 @@ def build_http_client(
 
     async def limit_response_size(response: httpx.Response) -> None:
         # Hooks run before the body is read: refuse oversized payloads early when the server
-        # declares a length, and re-check the real size otherwise.
+        # declares a length, and otherwise stop reading as soon as the cap is crossed.
+        if response.request.extensions.get(STREAM_BODY):
+            return  # the caller reads (and bounds) the body itself
         declared = response.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > http.max_response_bytes:
             await response.aclose()
-            raise PermanentCollectorError("response too large")
-        await response.aread()
-        if len(response.content) > http.max_response_bytes:
-            raise PermanentCollectorError("response too large")
+            raise TargetInputError("response too large")
+        body = await read_capped(response, http.max_response_bytes, truncate=False)
+        # What `aread()` would have stored, without its unbounded read.
+        response._content = body
 
     return httpx.AsyncClient(
         headers={"User-Agent": http.user_agent},
@@ -52,6 +60,29 @@ def build_http_client(
         event_hooks={"response": [limit_response_size]},
         transport=transport,
     )
+
+
+async def read_capped(response: httpx.Response, limit: int, *, truncate: bool) -> bytes:
+    """Read at most `limit` DECODED bytes of the body, never more than one chunk beyond it.
+
+    `truncate=True` returns the first `limit` bytes and closes the response (the rest is never
+    downloaded); `truncate=False` treats a longer body as an error. Decoding happens before the
+    count, so a small compressed payload cannot expand past the cap.
+    """
+    chunks: list[bytes] = []
+    size = 0
+    try:
+        async for chunk in response.aiter_bytes():
+            size += len(chunk)
+            if size > limit:
+                if not truncate:
+                    raise TargetInputError("response too large")
+                chunks.append(chunk[: len(chunk) - (size - limit)])
+                break
+            chunks.append(chunk)
+    finally:
+        await response.aclose()
+    return b"".join(chunks)
 
 
 def _parse_retry_after(value: str | None) -> float | None:
@@ -71,23 +102,23 @@ def _parse_retry_after(value: str | None) -> float | None:
 
 
 def raise_for_status_mapped(response: httpx.Response) -> None:
-    """Translate an HTTP status into the collector error taxonomy.
+    """Raise `HttpStatusError` for an error status; 404 and anything below 400 pass.
 
-    429 -> RateLimitedError(retry_after=Retry-After); 5xx -> TransientCollectorError;
-    other 4xx -> PermanentCollectorError. 404 is NOT an error: "not found" is a legitimate
-    answer whose meaning (no data vs. broken input) each collector decides.
-    Transport-level failures (RequestError) are mapped by `mapped_http_errors`.
+    404 is NOT an error: "not found" is a legitimate answer whose meaning (no data vs. broken
+    input) each collector decides. The raised error carries the status and `Retry-After`; whether
+    it is retried follows `retry.retry_on_status` (applied by the executor, so it holds for every
+    collector, plugins included). The subclass only keeps the historical taxonomy for callers that
+    catch by type: 429 -> `RateLimitedError`, 5xx -> `TransientCollectorError`, other 4xx ->
+    `PermanentCollectorError`. Transport-level failures are mapped by `mapped_http_errors`.
     """
     status = response.status_code
     if status < 400 or status == 404:
         return
     if status == 429:
-        raise RateLimitedError(
-            "HTTP 429", retry_after=_parse_retry_after(response.headers.get("Retry-After"))
-        )
+        raise HttpRateLimitedError(status, _parse_retry_after(response.headers.get("Retry-After")))
     if status >= 500:
-        raise TransientCollectorError(f"HTTP {status}")
-    raise PermanentCollectorError(f"HTTP {status}")
+        raise HttpTransientError(status)
+    raise HttpPermanentError(status)
 
 
 @contextmanager

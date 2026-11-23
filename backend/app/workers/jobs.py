@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from app.graph.sync import GraphSyncService
+from app.services.investigations import InvestigationService
 from app.services.orchestrator import InvestigationRunner
 
 
@@ -28,3 +29,10 @@ async def sync_graph(ctx: dict[str, Any]) -> int:
     if sync is None:
         return 0  # NEO4J_PASSWORD not configured: the projection is disabled
     return await sync.drain()
+
+
+async def expire_stale_runs(ctx: dict[str, Any]) -> int:
+    """Mark FAILED the investigations whose RUNNING status outlived their worker (killed by an
+    OOM, a SIGKILL, a lost machine); returns how many. Run periodically by every worker."""
+    service: InvestigationService = ctx["investigations"]
+    return await service.expire_stale_runs()

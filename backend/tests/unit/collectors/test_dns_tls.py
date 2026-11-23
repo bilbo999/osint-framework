@@ -16,6 +16,7 @@ from app.collectors.dns import DnspythonResolver
 from app.collectors.errors import CollectorTimeoutError, TransientCollectorError
 from app.collectors.tls import NoCertificateError, SocketTlsFetcher
 from tests.fixtures.fake_dns import FakeResolver
+from tests.fixtures.fake_guard import AllowAnyGuard
 from tests.fixtures.fake_tls import FakeTlsFetcher
 from tests.fixtures.fakes import EchoCollector
 
@@ -85,7 +86,7 @@ async def test_tls_fetcher_reports_non_tls_service_without_network() -> None:
     port = server.sockets[0].getsockname()[1]
     try:
         with pytest.raises(NoCertificateError):
-            await SocketTlsFetcher().fetch_certificate("127.0.0.1", port, 5.0)
+            await SocketTlsFetcher(AllowAnyGuard()).fetch_certificate("127.0.0.1", port, 5.0)
     finally:
         server.close()
         await server.wait_closed()

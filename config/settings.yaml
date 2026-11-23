@@ -20,6 +20,9 @@ execution:
   backend: arq                      # arq (Redis worker) | inline (tests, CLI --local)
   max_concurrent_collectors: 8      # global asyncio semaphore per investigation
   investigation_timeout_seconds: 900
+  # A RUNNING investigation older than investigation_timeout_seconds + this margin lost its worker
+  # (OOM, SIGKILL): it is marked FAILED and can be scanned again (must exceed arq's job grace).
+  stale_run_margin_seconds: 120
   max_pivot_depth: 1                # 0 = never create child targets from findings
   pivot_finding_types: [domain, email, username, ip_address]
   # Shared mailbox providers: investigating persona@gmail.com must not scan gmail.com. The very

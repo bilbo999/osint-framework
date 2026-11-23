@@ -50,7 +50,7 @@ from app.services.investigations import InvestigationService
 from app.services.orchestrator import InvestigationOrchestrator
 from app.services.persistence import FindingPersister
 from tests.conftest import FIXED_NOW
-from tests.fixtures.fakes import FakeClock, execution_config
+from tests.fixtures.fakes import FakeClock, Script, execution_config, make_collector
 
 DNS = Source(name="dns", display_name="DNS", kind=SourceKind.DNS)
 RDAP = Source(name="rdap", display_name="RDAP", kind=SourceKind.RDAP)
@@ -485,7 +485,8 @@ async def test_no_successful_collector_means_no_score(
     investigation_service: InvestigationService,
     persister: FindingPersister,
 ) -> None:
-    pipe = Pipeline(app_config, uow_factory, investigation_service, persister, [])
+    crashing = make_collector("crashy", Script(RuntimeError("boom")))
+    pipe = Pipeline(app_config, uow_factory, investigation_service, persister, [crashing])
     inv = await pipe.new_investigation()
 
     status = await pipe.orchestrator.run(inv)

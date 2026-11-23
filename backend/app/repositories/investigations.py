@@ -85,6 +85,33 @@ class InvestigationRepository(BaseRepository):
             .values(status=status, updated_at=now, closed_at=closed_at)
         )
 
+    async def list_running_since_before(self, cutoff: datetime) -> list[UUID]:
+        """Ids of the RUNNING investigations whose status last changed before `cutoff`."""
+        result = await self._session.scalars(
+            sa.select(InvestigationRow.id)
+            .where(
+                InvestigationRow.status == InvestigationStatus.RUNNING,
+                InvestigationRow.updated_at < cutoff,
+            )
+            .order_by(InvestigationRow.updated_at, InvestigationRow.id)
+        )
+        return list(result)
+
+    async def expire_run(self, investigation_id: UUID, *, cutoff: datetime, now: datetime) -> bool:
+        """RUNNING -> FAILED if it is still RUNNING and untouched since `cutoff`. Atomic, so a run
+        that finishes at that very moment keeps the status its orchestrator stored. Returns
+        whether this call expired it."""
+        result = await self._session.execute(
+            sa.update(InvestigationRow)
+            .where(
+                InvestigationRow.id == investigation_id,
+                InvestigationRow.status == InvestigationStatus.RUNNING,
+                InvestigationRow.updated_at < cutoff,
+            )
+            .values(status=InvestigationStatus.FAILED, updated_at=now)
+        )
+        return bool(getattr(result, "rowcount", 0))
+
     async def delete(self, investigation_id: UUID) -> None:
         """Delete the row; ON DELETE CASCADE removes every dependent row in the database."""
         await self._session.execute(

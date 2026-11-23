@@ -15,6 +15,7 @@ from app.domain.records import AuditEvent
 from app.services.errors import InvestigationNotFoundError
 
 RUN_STARTED_ACTION = "investigation.run_started"
+SCAN_REQUESTED_ACTION = "investigation.scan_requested"
 
 
 @dataclass(frozen=True, slots=True)

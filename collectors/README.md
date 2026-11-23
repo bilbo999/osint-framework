@@ -13,4 +13,14 @@ Rules (see `CLAUDE.md` and `docs/architecture.md`, ADR-012):
 - read API keys only through `deps.api_key` (declared via `api_key_env`), never hardcode them;
 - add tests with mocked HTTP (`respx`) — never hit real APIs in tests.
 
+Errors and the network (ADR-026):
+
+- call `raise_for_status_mapped(response)` and let it raise: whether a status is retried follows the
+  `retry.retry_on_status` list of `config/collectors.yaml`, with no code in the plugin;
+- raise `TargetInputError` when the TARGET is at fault (unparsable input, answer too large). It is not
+  retried and does not count against the collector's circuit breaker; other permanent errors do;
+- if the host you contact comes from the user (a URL, a domain you connect to), go through
+  `deps.network_guard` (`guarded_get`, or `resolve_public` for sockets): only public addresses may be reached;
+- a body you only need the start of: send `extensions={STREAM_BODY: True}` and use `read_capped`.
+
 Built-in collectors live in `backend/app/collectors/builtin/`.

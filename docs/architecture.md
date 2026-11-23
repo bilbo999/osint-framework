@@ -524,6 +524,54 @@ total, y un teléfono tecleado no puntúa.
 (6) *Pendiente.* Los pesos y umbrales de ER siguen siendo heurísticos; el recalibrado se validó con los casos de SPECS §8 y
 `info@`↔`info`, no con datos reales. Las reglas de scoring inalcanzables (ADR-024 (4)) no cambian.
 
+### ADR-026 — Revisión 1 (lote 4): resiliencia y superficie de red (corrige ADR-016 (5)–(6) y ADR-022 en el estado de `RUNNING`)
+Corrige M2, M5 y B1–B5 de `docs/review/review-fase-1-8.md`.
+(1) *Destinos no públicos (M2).* `app/collectors/netguard.py`: `PublicNetworkGuard.resolve_public(host)` resuelve A/AAAA con el
+`DnsResolver` inyectado y rechaza (`NonPublicDestinationError`) si **alguna** dirección no es `is_global` (privadas, loopback,
+link-local, CGNAT, reservadas, multicast; también IPv4 embebidas en IPv4-mapped, 6to4 y NAT64) o si el nombre **no resuelve**
+(fallo cerrado: `2130706433` o `0x7f.1` no son nombres DNS pero algunas pilas los leen como 127.0.0.1). `http_technologies` valida
+la URL inicial **y cada redirección** (`guarded_get`) y `SocketTlsFetcher` valida el host antes del handshake. Ambos se conectan a la
+**dirección validada** (con `Host` y SNI originales, así el certificado se sigue verificando contra el nombre): sin segunda
+resolución, no hay DNS rebinding. Un proxy por entorno resolvería por su cuenta; no se soporta como control. La validación del target
+no cambia (el collector es la autoridad; `Target` ya rechaza `localhost` y enteros). `CollectorDependencies.network_guard` es
+inyectable; el predeterminado es estricto. Los fixtures `192.0.2.0/24` etc. **no son globales por definición**: los tests que
+necesitan un "sí" usan `tests/fixtures/fake_guard.py` (`PUBLIC_TEST_IP`, una cadena que nunca se contacta).
+(2) *Ejecuciones caducadas (M5).* `execution.stale_run_margin_seconds` (120). Un `RUNNING` cuyo `updated_at` supera
+`investigation_timeout_seconds + margen` se considera huérfano: `InvestigationService.expire_stale_runs()` lo pasa a `FAILED`
+(actualización condicional `WHERE status = RUNNING AND updated_at < corte`, así un orquestador que acaba justo entonces no se
+pisa) y audita `investigation.run_expired`. Se invoca (a) desde un job `cron` del worker cada minuto (`expire_stale_runs`) y (b) de
+forma perezosa en `request_scan` y `delete`, de modo que el 409 desaparece aunque el cron no corra. `QUEUED` **no caduca**: un job
+puede esperar legítimamente tras otros y volver a encolarlo lo ejecutaría dos veces. El `job_timeout` de arq pasa a
+`investigation_timeout_seconds + margen/2` (antes la constante 60): arq mata el job siempre antes de que su run se dé por muerto.
+Limitación: `updated_at` también lo mueve renombrar la investigación; solo retrasa la detección.
+(3) *`retry_on_status` (B1).* `raise_for_status_mapped` lanza `HttpStatusError(status, retry_after)` (subclases que conservan la
+taxonomía histórica: 429 `RateLimitedError`, 5xx `TransientCollectorError`, otros 4xx `PermanentCollectorError`) y es el **executor**
+quien decide con `retry.retry_on_status` (por collector, fusionable): lo listado se reintenta (429 respeta `Retry-After`), lo demás
+falla ya; 429 sin listar sigue reportándose `RATE_LIMITED` pero sin reintento. Al estar en el executor, vale también para los plugins
+externos sin tocarlos. `RetryConfig` valida que sean estados 400–599 y que no incluya 404 (es una respuesta, no un error).
+(4) *Lectura acotada (B2).* El hook de `build_http_client` ya no hace `aread()` ilimitado: lee en streaming contando bytes
+**decodificados** y corta al pasar `http.max_response_bytes`. Una petición puede declarar que lee ella misma el cuerpo
+(`extensions={STREAM_BODY: True}`, `read_capped(response, n, truncate=True)`): `http_technologies` descarga como mucho
+`max_body_bytes` (64 KiB) en vez de la página entera, y un `Content-Length` enorme ya no la rechaza.
+(5) *Errores del input fuera del breaker (B3).* `TargetInputError(PermanentCollectorError)`: URL inválida (`url_analysis`),
+destino rechazado, redirección a un esquema no http(s) / demasiadas, "response too large", certificado ilegible. El executor los
+reporta `ERROR` sin reintento y **sin `record_failure()`**: cinco URLs malas no abren el circuito para las buenas. Los errores
+que delatan a la fuente (respuesta inesperada, 4xx de autenticación) siguen contando.
+(6) *Espera del limiter (B4).* El executor espera el token dentro de `asyncio.timeout(timeout_seconds)`: al agotarse devuelve
+`RATE_LIMITED` (`rate_limit_wait_exceeded`, sin reintento, sin tocar la fuente) en vez de dormir hasta el timeout de la
+investigación. El semáforo de concurrencia ya no envuelve al executor: `run(collector, target, slot)` lo entra solo alrededor de
+cada `collect()`, de modo que ni la espera del limiter ni el backoff ocupan un hueco (con `crtsh` a 1/5 s, los demás collectors
+seguían bloqueados). Coste: una espera de limiter puede sumar hasta otro `timeout_seconds` por intento.
+(7) *Run sin nada que ejecutar (B5).* Dos capas. `request_scan` (con `enabled_collectors`: nombre → tipos que soporta, solo
+habilitados) responde **422** (`NothingToRunError`) antes de cambiar nada si los collectores pedidos están deshabilitados o ninguno
+soporta un target de la investigación; la auditoría `scan_requested` guarda ahora `previous_status`. El orquestador, por si la
+configuración cambia entre la petición y la ejecución, ya no marca `FAILED`: si ningún par (collector, target) aplica no arranca,
+restaura el estado previo (el de `previous_status`; sin él, `COMPLETED` si hubo runs y `DRAFT` si no, como al reabrir) y audita
+`investigation.run_skipped`. **Cambia un comportamiento documentado**: antes "sin collectores aplicables ⇒ `FAILED`"; `compute_final_status`
+no cambia (sigue `FAILED` cuando se ejecutó algo y nada tuvo éxito).
+(8) *Pendiente.* Un job `cron` por worker ejecuta `expire_stale_runs` a la vez en todos los workers: es seguro (condicional) pero
+redundante. El umbral de caducidad y las esperas son heurísticos y no se han medido con cargas reales.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

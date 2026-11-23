@@ -42,6 +42,7 @@ from app.services.errors import (
 from app.services.investigations import InvestigationService
 from app.services.orchestrator import (
     RUN_FINISHED_ACTION,
+    RUN_SKIPPED_ACTION,
     RUN_STARTED_ACTION,
     InvestigationOrchestrator,
     compute_final_status,
@@ -248,14 +249,148 @@ async def test_no_successful_collector_fails_the_investigation(
     assert await h.status() is InvestigationStatus.FAILED
 
 
-async def test_no_applicable_collector_fails_the_investigation(
+async def test_no_applicable_collector_leaves_the_investigation_as_it_was(
     make_harness: Callable[..., Awaitable[Harness]],
 ) -> None:
+    """B5: nothing to run is not a failed investigation (a fresh case stays a draft)."""
     only_ips = make_collector("ips_only", Script(), targets=frozenset({TargetType.IP_ADDRESS}))
     h = await make_harness([only_ips])
 
-    assert await h.orchestrator.run(h.investigation_id) is InvestigationStatus.FAILED
+    with capture_logs() as logs:
+        status = await h.orchestrator.run(h.investigation_id)
+
+    assert status is InvestigationStatus.DRAFT
+    assert await h.status() is InvestigationStatus.DRAFT
     assert await h.runs() == []
+    assert any(e["event"] == "investigation_run_skipped" for e in logs)
+    async with h.uow_factory() as uow:
+        (skipped,) = [
+            e
+            for e in (await uow.audit.list_by_investigation(h.investigation_id))
+            if e.action == RUN_SKIPPED_ACTION
+        ]
+        assert skipped.details["reason"] == "no_applicable_collectors"
+        assert not [
+            e
+            for e in await uow.audit.list_by_investigation(h.investigation_id)
+            if e.action == RUN_STARTED_ACTION
+        ]
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [
+        InvestigationStatus.COMPLETED,
+        InvestigationStatus.COMPLETED_WITH_WARNINGS,
+        InvestigationStatus.FAILED,
+        InvestigationStatus.DRAFT,
+    ],
+)
+async def test_a_skipped_run_restores_the_status_the_scan_request_replaced(
+    make_harness: Callable[..., Awaitable[Harness]],
+    investigation_service: InvestigationService,
+    previous: InvestigationStatus,
+) -> None:
+    h = await make_harness(
+        [make_collector("ips_only", Script(), targets=frozenset({TargetType.IP_ADDRESS}))]
+    )
+
+    class Queue:
+        async def enqueue_investigation(self, *_a: object, **_k: object) -> str:
+            return "job"
+
+    async with h.uow_factory() as uow:
+        await uow.investigations.set_status(h.investigation_id, previous, now=FIXED_NOW)
+        await uow.commit()
+    await investigation_service.request_scan(
+        h.investigation_id, Queue(), known_collectors=["ips_only"]
+    )
+    assert await h.status() is InvestigationStatus.QUEUED
+
+    status = await h.orchestrator.run(h.investigation_id)
+
+    assert status is previous
+    assert await h.status() is previous
+
+
+async def test_a_skipped_run_without_a_scan_request_falls_back_to_what_the_case_has_done(
+    make_harness: Callable[..., Awaitable[Harness]],
+) -> None:
+    h = await make_harness(
+        [make_collector("ips_only", Script(), targets=frozenset({TargetType.IP_ADDRESS}))]
+    )
+    async with h.uow_factory() as uow:
+        await uow.investigations.set_status(
+            h.investigation_id, InvestigationStatus.QUEUED, now=FIXED_NOW
+        )
+        await uow.commit()
+
+    assert await h.orchestrator.run(h.investigation_id) is InvestigationStatus.DRAFT
+    assert await h.status() is InvestigationStatus.DRAFT
+
+
+async def test_a_collector_waiting_for_its_rate_limit_does_not_hold_a_concurrency_slot(
+    app_config: AppConfig,
+    uow_factory: Callable[[], UnitOfWork],
+    investigation_service: InvestigationService,
+    persister: FindingPersister,
+) -> None:
+    """B4 in the real orchestrator: one slot in total, and `a_waits` is stuck on its rate limit.
+    `z_fast` must still run (before the fix it queued behind the sleeper for the whole hour)."""
+    from app.domain import RateLimit
+
+    class OnlyWaitsFor:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def acquire(self, key: str, limit: RateLimit) -> None:
+            if key == self.name:
+                await asyncio.sleep(3600)
+
+    registry = CollectorRegistry()
+    ran_at: list[float] = []
+
+    async def record(collector: Collector, target: Target) -> list[Finding]:
+        ran_at.append(time.monotonic())
+        return []
+
+    registry.register(make_collector("a_waits", Script()))  # registered first: scheduled first
+    registry.register(make_collector("z_fast", record))
+    config = execution_config(
+        app_config,
+        max_concurrent_collectors=1,
+        overrides={"a_waits": CollectorOverride(timeout_seconds=0.6)},
+    )
+    orchestrator = InvestigationOrchestrator(
+        registry=registry,
+        executor=DefaultResilientExecutor(OnlyWaitsFor("a_waits"), CircuitBreakerRegistry()),
+        persister=persister,
+        uow_factory=uow_factory,
+        deps_factory=lambda cls: CollectorDependencies(clock=lambda: FIXED_NOW),
+        config=config,
+        clock=lambda: FIXED_NOW,
+    )
+    investigation = await investigation_service.create("case", None)
+    await investigation_service.add_target(
+        investigation.id, TargetCreate(type=TargetType.DOMAIN, value="example.com")
+    )
+
+    started = time.monotonic()
+    status = await orchestrator.run(investigation.id)
+
+    runs = {r.collector: r for r in await _runs(uow_factory, investigation.id)}
+    assert runs["z_fast"].status is STATUS.SUCCESS
+    assert runs["a_waits"].status is STATUS.RATE_LIMITED  # gave up after its 0.6 s budget
+    assert ran_at[0] - started < 0.3  # it did not wait for the sleeper to give its slot back
+    assert status is InvestigationStatus.COMPLETED_WITH_WARNINGS
+    assert time.monotonic() - started < 5
+
+
+async def _runs(
+    uow_factory: Callable[[], UnitOfWork], investigation_id: UUID
+) -> list[CollectorRun]:
+    async with uow_factory() as uow:
+        return await uow.collector_runs.list_by_investigation(investigation_id)
 
 
 # ------------------------------------------------------------------------------ correlation

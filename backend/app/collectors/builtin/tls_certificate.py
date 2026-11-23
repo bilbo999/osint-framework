@@ -18,7 +18,7 @@ from app.collectors.builtin._support import (
     tls_fetcher_of,
 )
 from app.collectors.builtin.sources import TLS
-from app.collectors.errors import PermanentCollectorError
+from app.collectors.errors import TargetInputError
 from app.collectors.tls import NoCertificateError
 from app.domain import (
     EntityType,
@@ -71,7 +71,7 @@ class TlsCertificateCollector(Collector):
         try:
             cert = x509.load_der_x509_certificate(der)
         except ValueError as exc:
-            raise PermanentCollectorError("unparsable certificate") from exc
+            raise TargetInputError("unparsable certificate") from exc
 
         evidence = self.new_evidence(
             target,

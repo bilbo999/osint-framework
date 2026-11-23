@@ -21,6 +21,7 @@ from pydantic import SecretStr
 from app.collectors.base import Collector, CollectorDependencies
 from app.collectors.dns import DnspythonResolver, DnsResolver
 from app.collectors.http import build_http_client
+from app.collectors.netguard import NetworkGuard, PublicNetworkGuard
 from app.collectors.tls import SocketTlsFetcher, TlsFetcher
 from app.core.config import AppConfig
 from app.core.settings import REPO_ROOT
@@ -55,10 +56,12 @@ class DefaultDependencyFactory:
         clock: Callable[[], datetime] = _utc_now,
         dns_resolver: DnsResolver | None = None,
         tls_fetcher: TlsFetcher | None = None,
+        network_guard: NetworkGuard | None = None,
     ) -> None:
         self._client = http_client
         self._dns_resolver = dns_resolver or DnspythonResolver()
-        self._tls_fetcher = tls_fetcher or SocketTlsFetcher()
+        self._network_guard = network_guard or PublicNetworkGuard(self._dns_resolver)
+        self._tls_fetcher = tls_fetcher or SocketTlsFetcher(self._network_guard)
         self._env = env if env is not None else load_environment()
         self._synthetic = synthetic
         self._clock = clock
@@ -105,6 +108,7 @@ class DefaultDependencyFactory:
             synthetic=self._synthetic,
             dns_resolver=self._dns_resolver,
             tls_fetcher=self._tls_fetcher,
+            network_guard=self._network_guard,
         )
 
     def _api_key(self, collector_cls: type[Collector]) -> SecretStr | None:

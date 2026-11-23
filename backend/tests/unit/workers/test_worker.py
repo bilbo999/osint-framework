@@ -12,8 +12,8 @@ from app.collectors.deps import DefaultDependencyFactory
 from app.core.config import get_config
 from app.domain import InvestigationStatus
 from app.services.queue import RUN_INVESTIGATION_JOB
-from app.workers.jobs import run_investigation, sync_graph
-from app.workers.settings import JOB_TIMEOUT_GRACE_SECONDS, WorkerSettings, shutdown
+from app.workers.jobs import expire_stale_runs, run_investigation, sync_graph
+from app.workers.settings import WorkerSettings, job_timeout_seconds, shutdown
 
 
 class FakeRunner:
@@ -38,13 +38,21 @@ async def test_job_runs_the_orchestrator_and_returns_the_status() -> None:
 
 
 def test_worker_settings_register_the_job_under_the_name_the_queue_enqueues() -> None:
-    assert [f.__name__ for f in WorkerSettings.functions] == [RUN_INVESTIGATION_JOB, "sync_graph"]
-    assert WorkerSettings.functions == [run_investigation, sync_graph]
+    assert [f.__name__ for f in WorkerSettings.functions] == [
+        RUN_INVESTIGATION_JOB,
+        "sync_graph",
+        "expire_stale_runs",
+    ]
+    assert WorkerSettings.functions == [run_investigation, sync_graph, expire_stale_runs]
 
 
 def test_worker_settings_are_safe_for_long_investigations() -> None:
-    timeout = get_config().settings.execution.investigation_timeout_seconds
-    assert timeout + JOB_TIMEOUT_GRACE_SECONDS <= WorkerSettings.job_timeout
+    execution = get_config().settings.execution
+    assert execution.investigation_timeout_seconds < WorkerSettings.job_timeout
+    assert WorkerSettings.job_timeout == job_timeout_seconds()
+    # arq stops the job before its run is declared dead: a live run is never expired.
+    grace = WorkerSettings.job_timeout - execution.investigation_timeout_seconds
+    assert 0 < grace < execution.stale_run_margin_seconds
     assert WorkerSettings.max_tries == 1  # a restart must not re-run (and duplicate) a job
     assert WorkerSettings.on_startup is not None
     assert WorkerSettings.on_shutdown is shutdown
@@ -83,10 +91,23 @@ async def test_sync_graph_job_is_a_noop_without_neo4j_configured() -> None:
 
 
 def test_sync_graph_runs_periodically_using_the_configured_interval() -> None:
-    (job,) = WorkerSettings.cron_jobs
+    job = next(j for j in WorkerSettings.cron_jobs if j.coroutine is sync_graph)
     interval = get_config().settings.graph.sync_interval_seconds
-    assert job.coroutine is sync_graph
     assert job.second == set(range(0, 60, interval))
+
+
+def test_stale_runs_are_expired_every_minute() -> None:
+    job = next(j for j in WorkerSettings.cron_jobs if j.coroutine is expire_stale_runs)
+    assert job.second == {0}
+    assert job.unique
+
+
+async def test_expire_stale_runs_job_delegates_to_the_service() -> None:
+    class Service:
+        async def expire_stale_runs(self) -> int:
+            return 2
+
+    assert await expire_stale_runs({"investigations": Service()}) == 2
 
 
 async def test_shutdown_closes_the_graph_driver() -> None:

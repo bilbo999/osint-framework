@@ -13,6 +13,7 @@ from app.collectors.base import CollectorDependencies
 from app.collectors.dns import DnspythonResolver, DnsResolver
 from app.collectors.errors import PermanentCollectorError
 from app.collectors.http import mapped_http_errors, raise_for_status_mapped
+from app.collectors.netguard import NetworkGuard, PublicNetworkGuard
 from app.collectors.tls import SocketTlsFetcher, TlsFetcher
 from app.domain.target import Target
 
@@ -21,8 +22,12 @@ def resolver_of(deps: CollectorDependencies) -> DnsResolver:
     return deps.dns_resolver or DnspythonResolver()
 
 
+def network_guard_of(deps: CollectorDependencies) -> NetworkGuard:
+    return deps.network_guard or PublicNetworkGuard(resolver_of(deps))
+
+
 def tls_fetcher_of(deps: CollectorDependencies) -> TlsFetcher:
-    return deps.tls_fetcher or SocketTlsFetcher()
+    return deps.tls_fetcher or SocketTlsFetcher(network_guard_of(deps))
 
 
 def http_client_of(deps: CollectorDependencies) -> httpx.AsyncClient:

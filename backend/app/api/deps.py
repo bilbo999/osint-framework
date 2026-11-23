@@ -40,7 +40,7 @@ from app.services.errors import (
     ServiceValidationError,
 )
 from app.services.exports import ExportService
-from app.services.investigations import InvestigationService
+from app.services.investigations import InvestigationService, stale_after_of
 from app.services.progress import ProgressService
 from app.services.queue import ArqJobQueue, JobQueue
 from app.services.users import UserService
@@ -122,7 +122,9 @@ def get_services(request: Request) -> Services:
             email_digest_key=getattr(get_env_settings(), "secret_key", None),
         ),
         users=UserService(uow_factory, config.settings.security, clock),
-        investigations=InvestigationService(uow_factory, clock),
+        investigations=InvestigationService(
+            uow_factory, clock, stale_after=stale_after_of(config.settings.execution)
+        ),
         exports=ExportService(uow_factory, config.settings.reports, clock),
         progress=ProgressService(uow_factory, registry, config.collectors),
         collectors=CollectorAdminService(

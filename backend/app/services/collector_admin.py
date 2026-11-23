@@ -23,6 +23,7 @@ from app.core.config import CollectorOverride, CollectorsConfig
 from app.core.security import decrypt_secret, encrypt_secret, last_chars
 from app.db.uow import UnitOfWork
 from app.domain.auth import CollectorOverrideRecord, CollectorSecretRecord
+from app.domain.enums import TargetType
 from app.domain.records import AuditEvent
 from app.schemas.collector import ApiKeyStatus, CollectorRead, CollectorUpdate
 from app.services.errors import (
@@ -100,6 +101,11 @@ class CollectorAdminService:
         overrides, secrets = await self._load_state()
         effective = apply_overrides(self._config, overrides)
         return [self._view(cls, effective, secrets) for cls in self._registry.classes()]
+
+    async def enabled_targets(self) -> dict[str, frozenset[TargetType]]:
+        """Enabled collectors (yaml + admin overrides) and the target types each supports: what
+        `InvestigationService.request_scan` needs to refuse a scan that would run nothing."""
+        return {c.name: frozenset(c.supported_targets) for c in await self.list_all() if c.enabled}
 
     async def get(self, name: str) -> CollectorRead:
         cls = self._class(name)

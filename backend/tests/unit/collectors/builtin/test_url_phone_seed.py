@@ -27,6 +27,7 @@ from app.domain import (
     TargetType,
 )
 from tests.fixtures.fake_dns import FakeResolver
+from tests.fixtures.fake_guard import AllowAnyGuard
 from tests.unit.collectors.builtin.conftest import MakeTarget, build
 
 Config = Callable[[str], CollectorConfig]
@@ -87,7 +88,13 @@ URL = "https://example.com/"
 
 
 def tech(config_for: Config, client: httpx.AsyncClient) -> HttpTechnologiesCollector:
-    return build(HttpTechnologiesCollector, config_for("http_technologies"), http_client=client)
+    # The guard is exercised in test_http_technologies_guard.py; here the URLs are the fixtures'.
+    return build(
+        HttpTechnologiesCollector,
+        config_for("http_technologies"),
+        http_client=client,
+        network_guard=AllowAnyGuard(),
+    )
 
 
 def test_http_technologies_is_off_by_default(app_config: AppConfig) -> None:

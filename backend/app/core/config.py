@@ -78,6 +78,10 @@ class ExecutionSection(_Strict):
     #: provider says nothing about the person behind an address (shares the list of
     #: `entity_resolution.generic_email_providers` in settings.yaml).
     pivot_exclude_domains: list[str] = Field(default_factory=list)
+    #: A run still RUNNING this long after `investigation_timeout_seconds` is considered dead (its
+    #: worker was killed): it is marked FAILED and can be scanned again. Must exceed the grace
+    #: arq gives a job beyond the investigation timeout (`JOB_TIMEOUT_GRACE_SECONDS`).
+    stale_run_margin_seconds: PositiveFloat
     max_findings_per_collector: PositiveInt
     progress_poll_interval_seconds: PositiveFloat
 
@@ -198,12 +202,17 @@ class RetryConfig(_Strict):
     backoff_base_seconds: PositiveFloat
     backoff_max_seconds: PositiveFloat
     jitter: Unit
-    retry_on_status: list[int] = Field(default_factory=list)
+    #: HTTP error statuses worth retrying (applied by the executor to every collector). 429 is
+    #: retried after `Retry-After`; any error status not listed fails at once. 404 is never an
+    #: error: each collector decides what "not found" means.
+    retry_on_status: list[Annotated[int, Field(ge=400, le=599)]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
         if self.backoff_max_seconds < self.backoff_base_seconds:
             raise ValueError("backoff_max_seconds must be >= backoff_base_seconds")
+        if 404 in self.retry_on_status:
+            raise ValueError("retry_on_status cannot include 404: it is an answer, not an error")
         return self
 
 

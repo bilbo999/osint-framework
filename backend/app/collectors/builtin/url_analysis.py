@@ -16,7 +16,7 @@ from app.analyzers.normalizers import (
 from app.collectors.base import Collector
 from app.collectors.builtin._support import dumps, resolver_of
 from app.collectors.builtin.sources import DNS, LOCAL_PARSER
-from app.collectors.errors import PermanentCollectorError
+from app.collectors.errors import TargetInputError
 from app.domain import (
     EntityType,
     EvidenceKind,
@@ -57,7 +57,7 @@ class UrlAnalysisCollector(Collector):
         try:
             url_norm = normalize_url(raw)
         except ValueError as exc:
-            raise PermanentCollectorError("not a valid http(s) URL") from exc
+            raise TargetInputError("not a valid http(s) URL") from exc
         host = urlsplit(url_norm.value).hostname or ""
 
         evidence = self.new_evidence(

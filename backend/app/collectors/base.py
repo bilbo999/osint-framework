@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, StringC
 
 from app.collectors.dns import DnsResolver
 from app.collectors.errors import CollectorContractError
+from app.collectors.netguard import NetworkGuard
 from app.collectors.tls import TlsFetcher
 from app.core.config import CollectorConfig
 from app.domain.enums import COLLECTOR_PROVENANCE, FindingType, ProvenanceKind, TargetType
@@ -77,6 +78,8 @@ class CollectorDependencies:
     synthetic: bool = False
     dns_resolver: DnsResolver | None = None
     tls_fetcher: TlsFetcher | None = None
+    #: Decides which hosts a collector may contact when the host comes from the user (URLs).
+    network_guard: NetworkGuard | None = None
 
 
 class Collector(ABC):

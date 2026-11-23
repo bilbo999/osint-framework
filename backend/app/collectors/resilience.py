@@ -6,13 +6,17 @@ implementations. Execution order for one (collector, target) call, implemented b
 
     circuit_breaker.before_call()          -> CircuitOpenError  => CIRCUIT_OPEN, no retry
     for attempt in 1..retry.max_attempts:
-        await rate_limiter.acquire(key)    -> waits; never raises unless cancelled
-        async with asyncio.timeout(timeout_seconds):
-            findings = await collector.collect(target)
+        async with asyncio.timeout(timeout_seconds):      # bounded wait for a token; if it runs
+            await rate_limiter.acquire(key)               # out: RATE_LIMITED, nothing was sent
+        async with slot:                                  # concurrency slot: held only while
+            async with asyncio.timeout(timeout_seconds):  # the collector actually works
+                findings = await collector.collect(target)
         on success: circuit_breaker.record_success(); validate_output(); return SUCCESS
         on TransientCollectorError / timeout:
             circuit_breaker.record_failure(); sleep(compute_backoff(attempt, retry))
             (RateLimitedError.retry_after, when given, overrides the computed delay)
+        on HttpStatusError: retried only if its status is in retry.retry_on_status
+        on TargetInputError: ERROR, no retry, the breaker is NOT told (the source is fine)
         on PermanentCollectorError / CollectorContractError: record_failure(); ERROR
     after the last attempt: TIMEOUT or ERROR (the last error kind wins)
 
@@ -27,6 +31,7 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
@@ -41,8 +46,10 @@ from app.collectors.errors import (
     CollectorContractError,
     CollectorError,
     CollectorTimeoutError,
+    HttpStatusError,
     MissingApiKeyError,
     RateLimitedError,
+    TargetInputError,
     TransientCollectorError,
 )
 from app.core import metrics
@@ -151,7 +158,15 @@ class CollectorOutcome:
 class ResilientExecutor(Protocol):
     """Runs a collector under its ResiliencePolicy. Must never raise for collector errors."""
 
-    async def run(self, collector: Collector, target: Target) -> CollectorOutcome: ...
+    async def run(
+        self,
+        collector: Collector,
+        target: Target,
+        slot: AbstractAsyncContextManager[object] | None = None,
+    ) -> CollectorOutcome:
+        """`slot` (e.g. the orchestrator's semaphore) is entered only around each `collect()`
+        call, so waiting for a rate-limit token or backing off never occupies a slot."""
+        ...
 
 
 # =============================================================================== rate limiting
@@ -345,6 +360,7 @@ class CircuitBreakerRegistry:
 MISSING_API_KEY = "missing_api_key"
 UNSUPPORTED_TARGET = "unsupported_target"
 RATE_LIMITER_ERROR = "rate_limiter_error"
+RATE_LIMIT_WAIT_EXCEEDED = "rate_limit_wait_exceeded"
 
 #: Bounds the size of `CollectorOutcome.error` (it is also persisted and logged).
 MAX_ERROR_MESSAGE_CHARS = 200
@@ -367,18 +383,33 @@ class _Failure:
     counts_against_breaker: bool = True
 
 
-def _classify(exc: Exception) -> _Failure:
+def _classify(exc: Exception, retry: RetryConfig) -> _Failure:
     """Map what a collector (or output validation) raised to a status and a retry decision."""
     if isinstance(exc, MissingApiKeyError):
         return _Failure(CollectorRunStatus.SKIPPED, MISSING_API_KEY, False, None, False)
     if isinstance(exc, TimeoutError | CollectorTimeoutError):
         return _Failure(CollectorRunStatus.TIMEOUT, "timeout", True)
+    if isinstance(exc, HttpStatusError):
+        # Which statuses are worth retrying is configuration (retry.retry_on_status), not code.
+        retryable = exc.status in retry.retry_on_status
+        if exc.status == 429:
+            return _Failure(
+                CollectorRunStatus.RATE_LIMITED, "rate_limited", retryable, exc.retry_after
+            )
+        if retryable:
+            return _Failure(CollectorRunStatus.ERROR, _sanitize(f"transient: {exc}"), True)
+        return _Failure(CollectorRunStatus.ERROR, _sanitize(str(exc)), False)
     if isinstance(exc, RateLimitedError):
         return _Failure(CollectorRunStatus.RATE_LIMITED, "rate_limited", True, exc.retry_after)
     if isinstance(exc, TransientCollectorError):
         return _Failure(CollectorRunStatus.ERROR, _sanitize(f"transient: {exc}"), True)
     if isinstance(exc, CollectorContractError):
         return _Failure(CollectorRunStatus.ERROR, _sanitize(f"contract: {exc}"), False)
+    if isinstance(exc, TargetInputError):
+        # The target is at fault (bad URL, refused destination, oversized answer), not the source.
+        return _Failure(
+            CollectorRunStatus.ERROR, _sanitize(f"{type(exc).__name__}: {exc}"), False, None, False
+        )
     if isinstance(exc, CollectorError):
         return _Failure(CollectorRunStatus.ERROR, _sanitize(f"{type(exc).__name__}: {exc}"), False)
     # A bug or an unforeseen library error: only the type is kept (messages may embed URLs
@@ -405,8 +436,14 @@ class DefaultResilientExecutor:
         self._sleep = sleep
         self._clock = clock
 
-    async def run(self, collector: Collector, target: Target) -> CollectorOutcome:
+    async def run(
+        self,
+        collector: Collector,
+        target: Target,
+        slot: AbstractAsyncContextManager[object] | None = None,
+    ) -> CollectorOutcome:
         started = self._clock()
+        slot = slot if slot is not None else nullcontext()
         name = collector.name
 
         def outcome(
@@ -448,18 +485,30 @@ class DefaultResilientExecutor:
                 except CircuitOpenError:
                     attempts = attempt - 1  # this attempt never ran
                     break
+            # Each attempt consumes a token, so retries respect the source's rate limit. The wait
+            # is bounded by the collector's timeout: a queue that long (one request per hour,
+            # a hundred targets) ends as RATE_LIMITED instead of sleeping until the run times out.
+            wait = asyncio.timeout(policy.timeout_seconds)
             try:
-                # Each attempt consumes a token, so retries respect the source's rate limit.
-                await self._rate_limiter.acquire(name, policy.rate_limit)
+                async with wait:
+                    await self._rate_limiter.acquire(name, policy.rate_limit)
+            except TimeoutError:
+                if wait.expired():
+                    log.warning("rate_limit_wait_exceeded", collector=name)
+                    return outcome(
+                        CollectorRunStatus.RATE_LIMITED, attempt - 1, error=RATE_LIMIT_WAIT_EXCEEDED
+                    )
+                log.warning("rate_limiter_failed", collector=name, error="TimeoutError")
+                return outcome(CollectorRunStatus.ERROR, attempt - 1, error=RATE_LIMITER_ERROR)
             except Exception as exc:  # e.g. Redis unavailable: fail closed, source untouched
                 log.warning("rate_limiter_failed", collector=name, error=type(exc).__name__)
                 return outcome(CollectorRunStatus.ERROR, attempt - 1, error=RATE_LIMITER_ERROR)
             try:
-                async with asyncio.timeout(policy.timeout_seconds):
+                async with slot, asyncio.timeout(policy.timeout_seconds):
                     findings = await collector.collect(target)
                 checked = collector.validate_output(target, findings)
             except Exception as exc:  # CancelledError is a BaseException: it propagates
-                last = _classify(exc)
+                last = _classify(exc, policy.retry)
                 log.debug("collector_attempt_exception", collector=name, exc_info=True)
                 if last.counts_against_breaker:
                     await breaker.record_failure()

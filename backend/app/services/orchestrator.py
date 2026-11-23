@@ -8,7 +8,8 @@
 * Pivots: findings of `execution.pivot_finding_types` become child targets while
   `pivot_depth < execution.max_pivot_depth`, without duplicating known `(type, value)` pairs.
 * Final status: all SUCCESS -> COMPLETED; some SUCCESS -> COMPLETED_WITH_WARNINGS;
-  none -> FAILED (see `compute_final_status`).
+  none -> FAILED (see `compute_final_status`). A run in which no collector applies to any target
+  never starts: the status the scan request replaced is put back (`_skip_run`).
 
 Correlation (Phase 5) runs once the collectors are done and their findings are stored; a failing
 correlation is logged and never changes the investigation status. Scoring (Phase 7) follows, always
@@ -43,11 +44,13 @@ from app.services.correlation import CorrelationRunner
 from app.services.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.services.persistence import FindingPersister
 from app.services.progress import RUN_STARTED_ACTION as RUN_STARTED_ACTION
-from app.services.progress import CollectorProgress, ProgressService
+from app.services.progress import SCAN_REQUESTED_ACTION, CollectorProgress, ProgressService
 
 log = structlog.get_logger(__name__)
 
 RUN_FINISHED_ACTION = "investigation.run_finished"
+RUN_SKIPPED_ACTION = "investigation.run_skipped"
+NO_APPLICABLE_COLLECTORS = "no_applicable_collectors"
 PERSISTENCE_FAILED = "persistence_failed"
 ORCHESTRATOR_ERROR = "orchestrator_error"
 
@@ -175,6 +178,10 @@ class InvestigationOrchestrator:
             runtime = await self._runtime.load()
             collectors_config, deps_factory = runtime.config, runtime.deps_factory
         collectors = self._registry.build_enabled(collectors_config, deps_factory, only=only)
+        if not any(c.supports(t) for c in collectors for t in targets):
+            # Nothing would run (collectors disabled, or none supports a target): that is not a
+            # failed investigation, so its status is left as it was before the scan was asked.
+            return await self._skip_run(investigation_id)
 
         execution = self._config.settings.execution
         state = _RunState(
@@ -216,6 +223,51 @@ class InvestigationOrchestrator:
             status = compute_final_status(state.outcomes, interrupted=interrupted)
             await self._finish(state, status)
             return status
+
+    async def _skip_run(self, investigation_id: UUID) -> InvestigationStatus:
+        """No (collector, target) pair applies. Puts back the status the scan request replaced
+        (QUEUED) and records why; returns the resulting status."""
+        now = self._clock()
+        async with self._uow_factory() as uow:
+            investigation = await uow.investigations.get(investigation_id)
+            if investigation is None:
+                raise InvestigationNotFoundError(investigation_id)
+            status = investigation.status
+            if status is InvestigationStatus.QUEUED:
+                status = await self._status_before_scan(uow, investigation_id)
+                await uow.investigations.set_status(investigation_id, status, now=now)
+            await uow.audit.add(
+                AuditEvent(
+                    investigation_id=investigation_id,
+                    action=RUN_SKIPPED_ACTION,
+                    entity_type="investigation",
+                    entity_id=investigation_id,
+                    details={"reason": NO_APPLICABLE_COLLECTORS, "status": status.value},
+                    created_at=now,
+                )
+            )
+            await uow.commit()
+        log.warning("investigation_run_skipped", reason=NO_APPLICABLE_COLLECTORS)
+        return status
+
+    @staticmethod
+    async def _status_before_scan(uow: UnitOfWork, investigation_id: UUID) -> InvestigationStatus:
+        """The status recorded by the latest scan request; for a case that never had one, COMPLETED
+        if it has run before and DRAFT if not (the same rule as reopening a closed case)."""
+        requested = await uow.audit.latest_by_action(investigation_id, SCAN_REQUESTED_ACTION)
+        recorded = requested.details.get("previous_status") if requested else None
+        if isinstance(recorded, str):
+            try:
+                previous = InvestigationStatus(recorded)
+            except ValueError:
+                previous = None
+            if previous is not None and previous not in {
+                InvestigationStatus.QUEUED,
+                InvestigationStatus.RUNNING,
+            }:
+                return previous
+        ran = await uow.collector_runs.list_by_investigation(investigation_id)
+        return InvestigationStatus.COMPLETED if ran else InvestigationStatus.DRAFT
 
     async def _correlate(self, state: _RunState) -> None:
         """Entity resolution + correlation over everything stored so far. Best effort: the
@@ -273,8 +325,9 @@ class InvestigationOrchestrator:
             collector=collector.name, target=str(target.id), target_type=target.type.value
         ):
             try:
-                async with state.semaphore:
-                    outcome = await self._executor.run(collector, target)
+                # The semaphore is held only while a collector works: the executor enters it
+                # around each `collect()`, not while waiting for a rate-limit token or backing off.
+                outcome = await self._executor.run(collector, target, state.semaphore)
                 outcome = self._cap_findings(outcome)
                 outcome = await self._persist(state, collector, outcome)
                 self._record(outcome)
