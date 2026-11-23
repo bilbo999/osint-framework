@@ -21,6 +21,7 @@ from app.domain import (
     Target,
     TargetType,
 )
+from app.domain.finding import USER_SEED_ORIGIN
 
 _TYPE_NAMES = {
     value: name.lower()
@@ -76,7 +77,7 @@ class PhoneBasicsCollector(Collector):
             normalized_value=norm.value,
             normalization_steps=norm.steps,
             provenance_kind=ProvenanceKind.DERIVED,
-            metadata={"e164": norm.value, "region": region},
+            metadata={"e164": norm.value, "region": region, "origin": USER_SEED_ORIGIN},
         )
         return [phone, self._metadata(target, raw, norm.value, meta, parent=phone)]
 

@@ -63,6 +63,19 @@ confidence:
 # contribution = points * finding.confidence * provenance_multiplier
 # category_score = min(max_points, sum of the top `max_occurrences` contributions per rule)
 # total = sum(category_score)   (max_points of the 7 categories must sum to total_max)
+#
+# "Same exposure" (ADR-024): inside a rule, findings with the same type, normalized value and
+# subject count ONCE (the best contribution), however many collectors or runs reported them.
+# The subject is the finding's relation_hint or, without one, the target it was found for.
+#
+# Rule filters: finding_types + metadata_equals + collectors (empty/absent = any collector).
+# Findings that only restate what the user typed (metadata.origin == user_seed) never score.
+#
+# Reserved rules: with the built-in collectors NOTHING can reach identity.person_name,
+# contact.email and contact.phone (only seed_pivot / phone_basics emit those types and they
+# echo the user's input). They are kept for future collectors that DISCOVER them (public
+# directories, people search APIs with a legitimate license, ...). Until then the Contact
+# category (15 pts) and 6 identity points are not attainable: the real maximum is below 100.
 exposure:
   total_max: 100
   min_confidence: 0.20              # findings below this confidence never contribute
@@ -85,7 +98,8 @@ exposure:
             metadata_equals: { registrant_redacted: false },
             explanation: "Domain registration data shows non-redacted registrant information." }
         - { id: identity.organization, finding_types: [organization], points: 4, max_occurrences: 1,
-            explanation: "An organization is publicly linked to the target." }
+            collectors: [rdap_domain], metadata_equals: { role: registrant },
+            explanation: "The target domain is registered to a publicly listed organization." }
     contact:
       label: Contact Exposure
       description: Ways to reach the subject directly.

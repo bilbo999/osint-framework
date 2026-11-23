@@ -30,6 +30,7 @@ from app.domain import (
     Target,
     TargetType,
 )
+from app.domain.finding import USER_SEED_ORIGIN
 
 
 class UrlAnalysisCollector(Collector):
@@ -91,7 +92,7 @@ class UrlAnalysisCollector(Collector):
                     provenance_kind=ProvenanceKind.DERIVED,
                     derived_from=[url_finding],
                     relation_hint=_hint(url_norm.value, EntityType.URL, RelationType.HOSTED_ON),
-                    metadata={"origin": "url_host"},
+                    metadata={"origin": USER_SEED_ORIGIN, "seed_field": "url_host"},
                 )
             )
             return findings

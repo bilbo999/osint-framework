@@ -375,7 +375,7 @@ correlación de fases previas siguen verdes).
   intencionado, como pide la fase); por tanto cambia su `scoring_hash`. Ningún peso ni umbral.
 - Nuevos: `Finding.is_user_seed` + `USER_SEED_ORIGIN` en el dominio (`seed_pivot` mantiene su constante propia),
   `EvidenceRepository.kinds_by_ids`, `ScoreRepository.add_exposure/get_exposure/latest_exposure`, `FindingScoring`.
-- Riesgos: (a) el exposure **no deduplica**: dos fuentes que reportan el mismo email, o una investigación relanzada
+- Riesgos: (a) [resuelto en ADR-024] el exposure **no deduplica**: dos fuentes que reportan el mismo email, o una investigación relanzada
   (los findings se acumulan por ejecución desde la Fase 3), suman cada una hasta `max_occurrences` y la saturación por
   categoría es el único freno; deduplicar por (tipo, valor, target) exigiría decidir cuándo dos hallazgos son "la misma
   exposición" (p. ej. la misma brecha en dos cuentas sí cuenta dos veces). (b) `ScoreRepository.latest` desempata por `id`
@@ -455,6 +455,43 @@ con el tipo de excepción.
 hasta ahora no se usaba); si no está configurada no se registra digest. El campo de auditoría se llama ahora `email_hmac`.
 (6) *Pendiente.* La migración `0004` no es ejecutable sobre SQLite (ALTER de constraints); las migraciones se verifican solo con
 PostgreSQL (la `0005` se probó con `upgrade`/`check`/`downgrade`/`upgrade` sobre `postgres:17-alpine`).
+
+### ADR-024 — Revisión 1 (lote 2): corrección del Exposure Score (resuelve el riesgo (a) de ADR-021 y amplía su (4))
+Corrige C1, A2, M7, T2 y B6 de `docs/review/review-fase-1-8.md`.
+(1) *"Misma exposición".* Dentro de una regla, dos findings son la misma exposición si coinciden en `(type, normalized_value,
+sujeto)`, donde el sujeto es la `relation_hint` del finding (`(subject_type, subject_value)`: un subdominio, IP o certificado
+es el mismo hecho lo pregunte quien lo pregunte) y, si la fuente no declaró ninguna, el `target_id` (la misma brecha en dos
+cuentas/targets distintos **sí** cuenta dos veces, como pedía ADR-021). Se deduplica **antes** de `max_occurrences` y se conserva
+la mejor contribución (desempate por id, el resultado no depende del orden de entrada). Las relaciones ya son únicas por
+arista. El doble conteo `credential.breach` + `historical.old_breach` sigue siendo intencionado (reglas distintas).
+Resultado: re-escanear acumula findings (Fase 3) pero no cambia el score; el ejemplo de la revisión (3 ejecuciones sobre
+`example.com`) pasa de 16,87 → 28,57 → 36,73 a 13,33 → 13,33 → 13,33 (la primera ejecución baja porque el mismo email que reportaban dos fuentes ya cuenta una vez).
+(2) *Eco del input.* `phone_basics` (el número tecleado) y `url_analysis` (la IP literal de la URL tecleada) marcan sus findings
+con `metadata.origin = "user_seed"` (`USER_SEED_ORIGIN`), igual que `seed_pivot`: no puntúan ni cuentan como fuente
+independiente (ADR-018 (7), ADR-021 (2)). `url_host` desaparece como `origin` (queda `seed_field: "url_host"`).
+(3) *Filtro de colector en reglas.* `ExposureRule.collectors` (lista de nombres de colector; vacía = cualquiera) se suma a
+`finding_types` y `metadata_equals`. `identity.organization` pasa a `collectors: [rdap_domain]` + `metadata_equals: {role:
+registrant}`: solo cuenta el registrante del dominio objetivo, no el titular de la red de una IP del hosting (`rdap_ip`).
+Cambia `config/scoring.yaml` ⇒ cambia `scoring_hash` (los scores históricos conservan el suyo). Ningún peso ni umbral.
+La copia congelada `tests/unit/scoring/golden/scoring.yaml` no cambia (no contiene esa regla ni usa el filtro).
+(4) *Reglas inalcanzables (M7), documentadas.* Con los collectors incorporados nada puede llegar a `identity.person_name`,
+`contact.email` ni —tras (2)— `contact.phone`: solo `seed_pivot`/`phone_basics` emiten esos tipos y son eco del input. Se
+conservan como reglas reservadas para collectors futuros que los *descubran* (directorios públicos, APIs con licencia); hasta
+entonces Contact (15 pt) y 6 pt de Identity no son alcanzables y la escala real máxima es inferior a 100. Queda anotado en
+la cabecera de `scoring.yaml`. No se redistribuyeron puntos para no cambiar la escala sin una decisión de producto.
+(5) *DTOs y etiquetas de inferencia (B6).* `Contribution.provenance_kind` (obligatorio; instantánea del finding/relación) y
+`is_inference` (INFERRED/CORRELATED); `CategoryScore.is_synthetic`. La API devuelve DTOs de `app/schemas/score.py`
+(`ExposureScoreRead`, `CategoryScoreRead`, `ContributionRead`) en vez de modelos de dominio, tanto en `GET /scores/{id}` como en
+`GET /scores/{id}/categories/{name}`. `is_synthetic` de una categoría = alguna de sus contribuciones procede de datos
+sintéticos (para relaciones, de algún finding de soporte).
+(6) *Persistencia.* Migración `0006`: `score_contributions.provenance_kind` (NOT NULL) con relleno desde el finding/relación y,
+si el sujeto fue retractado (FK `SET NULL`), `CORRELATED` para reglas `correlation.*` y `OBSERVED` para el resto: un
+histórico nunca convierte una inferencia en hecho. `is_synthetic` por categoría vive en `scores.breakdown` (sin columna); los
+scores anteriores heredan el `is_synthetic` del score. Verificada sobre PostgreSQL 17 (relleno con datos previos, `alembic
+check` sin deriva, `downgrade`/`upgrade`, tests de integración de scoring y correlación).
+(7) *Tests.* `test_n_runs_give_the_same_exposure` (3 ejecuciones ⇒ mismo total y mismas contribuciones; falla sin la
+deduplicación), T2 reforzado (`scores[0].exposure == scores[1].exposure`), casos de deduplicación, filtro de colector (golden
+con una regla modificada y configuración real) y etiquetas en la API.
 
 ## Anexo A — Detalles de referencia
 

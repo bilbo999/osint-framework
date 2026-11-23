@@ -11,7 +11,7 @@ import yaml
 
 from app.core.config import ExposureConfig, ScoringConfig, load_config
 from app.core.settings import REPO_ROOT
-from app.domain import Finding, FindingType, ProvenanceKind, RelationType
+from app.domain import EntityType, Finding, FindingType, ProvenanceKind, RelationType
 from app.domain.records import Relationship
 from app.domain.score import CategoryScore, ExposureScore
 from app.scoring.exposure import ExposureCalculator, json_equal
@@ -337,3 +337,161 @@ def test_the_real_config_documents_the_intentional_double_counting(app_config) -
     rules = {r.id: r for c in app_config.scoring.exposure.categories.values() for r in c.rules}
     assert "intentional" in rules["credential.breach"].explanation
     assert "intentional" in rules["historical.old_breach"].explanation
+
+
+# ------------------------------------------------------------------------ same exposure (ADR-024)
+def test_the_same_exposure_reported_many_times_counts_once(cfg: ExposureConfig) -> None:
+    inv, target = uuid4(), uuid4()
+    repeated = [  # two collectors, three runs: nine findings, one breach on one account
+        make_finding(inv, FT.BREACH_EXPOSURE, "Adobe", confidence=0.9, source=source).model_copy(
+            update={"target_id": target}
+        )
+        for source in ("hibp", "dns", "rdap")
+        for _ in range(3)
+    ]
+
+    credential = category(compute(cfg, repeated, inv=inv), "credential")
+
+    assert len(credential.contributions) == 1
+    assert credential.raw_points == pytest.approx(8 * 0.9)
+
+
+def test_the_best_report_of_an_exposure_is_the_one_that_counts(cfg: ExposureConfig) -> None:
+    inv, target = uuid4(), uuid4()
+    weak = make_finding(inv, FT.BREACH_EXPOSURE, "Adobe", confidence=0.4)
+    strong = make_finding(inv, FT.BREACH_EXPOSURE, "Adobe", confidence=0.9)
+    findings = [
+        weak.model_copy(update={"target_id": target}),
+        strong.model_copy(update={"target_id": target}),
+    ]
+
+    for ordered in (findings, findings[::-1]):
+        credential = category(compute(cfg, ordered, inv=inv), "credential")
+        assert [c.finding_id for c in credential.contributions] == [strong.id]
+
+
+def test_the_same_breach_on_two_accounts_counts_twice(cfg: ExposureConfig) -> None:
+    inv = uuid4()
+    findings = [
+        make_finding(inv, FT.BREACH_EXPOSURE, "Adobe").model_copy(update={"target_id": uuid4()})
+        for _ in range(2)
+    ]
+
+    credential = category(compute(cfg, findings, inv=inv), "credential")
+
+    assert len(credential.contributions) == 2
+
+
+def test_a_fact_the_source_attaches_to_a_subject_is_the_same_whoever_asked(
+    cfg: ExposureConfig,
+) -> None:
+    inv = uuid4()
+    hint = (EntityType.DOMAIN, "example.com", RelationType.HAS_SUBDOMAIN)
+    findings = [
+        make_finding(inv, FT.SUBDOMAIN, "www.example.com").model_copy(
+            update={"target_id": uuid4(), "relation_hint": _hint(hint)}
+        )
+        for _ in range(2)
+    ]
+    other = make_finding(inv, FT.SUBDOMAIN, "api.example.com").model_copy(
+        update={"relation_hint": _hint(hint)}
+    )
+
+    infra = category(compute(cfg, [*findings, other], inv=inv), "infrastructure")
+
+    assert len(infra.contributions) == 2  # www once, api once
+
+
+def _hint(spec: tuple[EntityType, str, RelationType]):  # type: ignore[no-untyped-def]
+    from app.domain import RelationHint
+
+    return RelationHint(subject_type=spec[0], subject_value=spec[1], relation=spec[2])
+
+
+def test_the_total_does_not_change_when_every_finding_is_repeated(cfg: ExposureConfig) -> None:
+    inv, target = uuid4(), uuid4()
+    once = [
+        make_finding(inv, FT.BREACH_EXPOSURE, "Adobe").model_copy(update={"target_id": target}),
+        make_finding(inv, FT.ACCOUNT_PRESENCE, "github:jroe").model_copy(
+            update={"target_id": target}
+        ),
+        make_finding(inv, FT.TECHNOLOGY, "nginx").model_copy(update={"target_id": target}),
+    ]
+    again = [f.model_copy(update={"id": uuid4()}) for f in once]
+
+    assert compute(cfg, once + again * 2, inv=inv).total == pytest.approx(
+        compute(cfg, once, inv=inv).total
+    )
+
+
+# --------------------------------------------------------------------------------- rule filters
+def _with_collector_filter(scoring: ScoringConfig) -> ExposureConfig:
+    raw = scoring.model_dump(mode="json")
+    for rule in raw["exposure"]["categories"]["social"]["rules"]:
+        if rule["id"] == "social.account":
+            rule["collectors"] = ["username_github"]
+            rule["metadata_equals"] = {"role": "owner"}
+    return ScoringConfig.model_validate(raw).exposure
+
+
+def test_a_rule_can_be_limited_to_the_collector_that_describes_the_target(
+    scoring: ScoringConfig,
+) -> None:
+    cfg = _with_collector_filter(scoring)
+    inv = uuid4()
+    own = make_finding(inv, FT.ACCOUNT_PRESENCE, "github:a", metadata={"role": "owner"})
+    other_collector = make_finding(inv, FT.ACCOUNT_PRESENCE, "gitlab:b", metadata={"role": "owner"})
+    other_role = make_finding(inv, FT.ACCOUNT_PRESENCE, "github:c", metadata={"role": "other"})
+    own = own.model_copy(update={"collector": "username_github"})
+    other_collector = other_collector.model_copy(update={"collector": "username_gitlab"})
+    other_role = other_role.model_copy(update={"collector": "username_github"})
+
+    social = category(compute(cfg, [own, other_collector, other_role], inv=inv), "social")
+
+    assert [c.finding_id for c in social.contributions] == [own.id]  # both filters apply
+
+
+def test_the_real_config_only_scores_the_domain_registrant_as_organization(app_config) -> None:  # type: ignore[no-untyped-def]
+    inv = uuid4()
+    registrant = make_finding(
+        inv, FT.ORGANIZATION, "Example Org", metadata={"role": "registrant"}, confidence=1.0
+    ).model_copy(update={"collector": "rdap_domain"})
+    network_owner = make_finding(
+        inv, FT.ORGANIZATION, "Hosting Co", metadata={"roles": ["registrant"]}, confidence=1.0
+    ).model_copy(update={"collector": "rdap_ip"})
+
+    calc = ExposureCalculator(app_config.scoring.exposure, app_config.scoring.version)
+    both = calc.compute(inv, [registrant, network_owner], [], app_config.scoring_hash, FIXED_NOW)
+    only_network = calc.compute(inv, [network_owner], [], app_config.scoring_hash, FIXED_NOW)
+
+    assert both.total == pytest.approx(4.0)
+    assert only_network.total == 0.0
+
+
+# --------------------------------------------------------------- inference and synthetic labels
+def test_contributions_say_what_they_rest_on(cfg: ExposureConfig) -> None:
+    inv = uuid4()
+    observed = make_finding(inv, FT.ACCOUNT_PRESENCE, "github:jroe")
+    rel = make_relationship(inv, [observed.id], confidence=0.8)
+
+    score = compute(cfg, [observed], [rel], inv=inv)
+
+    by_rule = {c.rule_id: c for c in score.contributions}
+    assert by_rule["social.account"].provenance_kind is ProvenanceKind.OBSERVED
+    assert by_rule["social.account"].is_inference is False
+    assert by_rule["correlation.possible_same_entity"].provenance_kind is ProvenanceKind.CORRELATED
+    assert by_rule["correlation.possible_same_entity"].is_inference is True
+
+
+def test_a_category_is_synthetic_only_when_its_own_data_is(cfg: ExposureConfig) -> None:
+    inv = uuid4()
+    findings = [
+        make_finding(inv, FT.ACCOUNT_PRESENCE, "github:jroe", synthetic=True),
+        make_finding(inv, FT.SUBDOMAIN, "www.example.com"),
+    ]
+
+    score = compute(cfg, findings, inv=inv)
+
+    assert category(score, "social").is_synthetic is True
+    assert category(score, "infrastructure").is_synthetic is False
+    assert score.is_synthetic is True

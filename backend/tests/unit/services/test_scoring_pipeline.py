@@ -274,7 +274,8 @@ async def test_user_seed_findings_do_not_score(pipeline: Pipeline) -> None:
     assert len(seed_ids) == 1
     assert not seed_ids & {c.finding_id for c in score.contributions}
     emails = [c for c in score.contributions if c.rule_id == "contact.email"]
-    assert len(emails) == 2  # jroe@example.com reported by two sources; the seed is left out
+    # jroe@example.com is reported by two sources: ONE exposure (ADR-024); the seed is left out
+    assert len(emails) == 1
 
 
 async def test_findings_get_recomputed_confidence_breakdown_and_severity(
@@ -453,6 +454,29 @@ async def test_running_the_investigation_again_keeps_the_history(pipeline: Pipel
     async with pipeline.uow_factory() as uow:
         scores = await uow.scores.list_by_investigation(inv)
     assert len(scores) == 2
+    assert scores[0].exposure == pytest.approx(scores[1].exposure)  # same exposure, same score
+
+
+async def test_n_runs_give_the_same_exposure(pipeline: Pipeline) -> None:
+    """Re-scanning must not inflate the score: findings pile up per run, the exposure does not."""
+    inv = await pipeline.new_investigation()
+
+    totals: list[float] = []
+    contributions: list[int] = []
+    finding_counts: list[int] = []
+    for _ in range(3):
+        await pipeline.orchestrator.run(inv)
+        async with pipeline.uow_factory() as uow:
+            score = await uow.scores.latest_exposure(inv)
+            finding_counts.append(len(await uow.findings.list_all(inv)))
+        assert score is not None
+        totals.append(score.total)
+        contributions.append(len(score.contributions))
+
+    assert finding_counts[0] < finding_counts[1] < finding_counts[2]  # the data does accumulate
+    assert totals[1] == pytest.approx(totals[0])
+    assert totals[2] == pytest.approx(totals[0])
+    assert contributions[0] == contributions[1] == contributions[2]
 
 
 async def test_no_successful_collector_means_no_score(

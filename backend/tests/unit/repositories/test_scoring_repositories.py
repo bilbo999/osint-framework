@@ -168,6 +168,10 @@ async def test_contributions_link_to_real_findings_and_survive_a_retracted_relat
     assert linked == {f.id for f in findings}  # real findings, clickable
     retracted = [c for c in loaded.contributions if c.rule_id.startswith("correlation.")]
     assert [(c.relationship_id, c.finding_id) for c in retracted] == [(None, None)]
+    # the snapshot survives the retraction: the history must never turn an inference into a fact
+    assert [c.provenance_kind for c in retracted] == [ProvenanceKind.CORRELATED]
+    assert all(c.is_inference for c in retracted)
+    assert [c.is_synthetic for c in loaded.categories] == [c.is_synthetic for c in score.categories]
 
 
 async def test_a_contribution_must_point_to_an_existing_finding(
@@ -189,6 +193,7 @@ async def test_a_contribution_must_point_to_an_existing_finding(
                     finding_id=uuid4(),  # not stored
                     points=1,
                     explanation="x",
+                    provenance_kind=ProvenanceKind.OBSERVED,
                 )
             ],
         )
@@ -215,6 +220,7 @@ def test_contribution_cannot_point_to_finding_and_relationship() -> None:
             relationship_id=uuid4(),
             points=1,
             explanation="x",
+            provenance_kind=ProvenanceKind.OBSERVED,
         )
 
 

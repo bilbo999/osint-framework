@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
-from app.domain.enums import Role
+from app.domain.enums import ProvenanceKind, Role
 from app.domain.records import Report
+from app.domain.score import CategoryScore, Contribution, ExposureScore
 from app.reports.base import ReportFile
 from tests.unit.api.conftest import Api
 from tests.unit.api.helpers import API, add_target, new_investigation, scan, scanned_investigation
@@ -67,6 +68,63 @@ async def test_every_contribution_traces_to_a_finding(api: Api) -> None:
     for category in body["categories"]:
         for contribution in category["contributions"]:
             assert contribution["finding_id"] or contribution["relationship_id"]
+
+
+async def test_contributions_and_categories_are_labelled(api: Api) -> None:
+    client = await api.as_role()
+    case = await new_investigation(client)
+    contributions = [
+        Contribution(
+            category=name,
+            rule_id=f"{name}.rule",
+            points=1.0,
+            explanation="x",
+            provenance_kind=kind,
+        )
+        for name, kind in (
+            ("social", ProvenanceKind.OBSERVED),
+            ("correlation", ProvenanceKind.CORRELATED),
+        )
+    ]
+    categories = [
+        CategoryScore(
+            name=c.category,
+            label=c.category,
+            max_points=10,
+            raw_points=1,
+            score=1,
+            capped=False,
+            is_synthetic=c.category == "social",
+            contributions=[c],
+        )
+        for c in contributions
+    ]
+    score = ExposureScore(
+        investigation_id=UUID(case["id"]),
+        total=2,
+        total_max=100,
+        categories=categories,
+        scoring_hash="a" * 64,
+        scoring_version=1,
+        computed_at=api.clock(),
+        is_synthetic=True,
+    )
+    async with api.uow_factory() as uow:
+        await uow.scores.add_exposure(score)
+        await uow.commit()
+
+    body = (await client.get(f"{API}/scores/{case['id']}")).json()
+    by_name = {cat["name"]: cat for cat in body["categories"]}
+    assert by_name["social"]["is_synthetic"] is True
+    assert by_name["correlation"]["is_synthetic"] is False
+    observed = by_name["social"]["contributions"][0]
+    inferred = by_name["correlation"]["contributions"][0]
+    assert (observed["provenance_kind"], observed["is_inference"]) == ("OBSERVED", False)
+    assert (inferred["provenance_kind"], inferred["is_inference"]) == ("CORRELATED", True)
+
+    one = (await client.get(f"{API}/scores/{case['id']}/categories/correlation")).json()
+    assert one["is_synthetic"] is False
+    assert one["contributions"][0]["is_inference"] is True
 
 
 # ---------------------------------------------------------------------------------- reports

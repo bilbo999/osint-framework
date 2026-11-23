@@ -8,9 +8,9 @@ from uuid import UUID
 from fastapi import APIRouter, Path
 
 from app.api.deps import PageDep, ResourcesDep, UowDep
-from app.domain.score import CategoryScore, ExposureScore
+from app.domain.score import ExposureScore
 from app.schemas.common import ERROR_RESPONSES, Page
-from app.schemas.score import ScoreHistoryItem
+from app.schemas.score import CategoryScoreRead, ExposureScoreRead, ScoreHistoryItem
 from app.services.errors import ResourceNotFoundError
 
 router = APIRouter(prefix="/scores", tags=["scores"], responses=ERROR_RESPONSES)
@@ -23,13 +23,13 @@ async def _latest(uow: UowDep, investigation_id: UUID) -> ExposureScore:
     return score
 
 
-@router.get("/{investigation_id}", response_model=ExposureScore)
+@router.get("/{investigation_id}", response_model=ExposureScoreRead)
 async def latest_score(
     investigation_id: UUID, resources: ResourcesDep, uow: UowDep
-) -> ExposureScore:
+) -> ExposureScoreRead:
     """Latest Exposure Score with its categories and contributions (404 until one is computed)."""
     await resources.investigation(investigation_id)
-    return await _latest(uow, investigation_id)
+    return ExposureScoreRead.from_domain(await _latest(uow, investigation_id))
 
 
 @router.get("/{investigation_id}/history", response_model=Page[ScoreHistoryItem])
@@ -54,16 +54,17 @@ async def score_history(
     )
 
 
-@router.get("/{investigation_id}/categories/{name}", response_model=CategoryScore)
+@router.get("/{investigation_id}/categories/{name}", response_model=CategoryScoreRead)
 async def score_category(
     investigation_id: UUID,
     name: Annotated[str, Path(pattern=r"^[a-z][a-z0-9_]{0,63}$")],
     resources: ResourcesDep,
     uow: UowDep,
-) -> CategoryScore:
+) -> CategoryScoreRead:
+    """One category of the latest score; `is_synthetic` and `is_inference` come with it."""
     await resources.investigation(investigation_id)
     score = await _latest(uow, investigation_id)
     for category in score.categories:
         if category.name == name:
-            return category
+            return CategoryScoreRead.from_domain(category)
     raise ResourceNotFoundError("category", name)

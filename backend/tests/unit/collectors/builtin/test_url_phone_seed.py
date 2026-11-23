@@ -67,6 +67,8 @@ async def test_url_analysis_apex_and_ip_host(config_for: Config, make_target: Ma
     findings = c.validate_output(literal, await c.collect(literal))
     assert [f.type for f in findings] == [FindingType.URL, FindingType.IP_ADDRESS]
     assert findings[1].provenance_kind is ProvenanceKind.DERIVED
+    assert findings[1].is_user_seed  # the host the user typed is an echo, not a discovery
+    assert not any(f.is_user_seed for f in apex)
 
 
 async def test_url_analysis_dns_timeout(config_for: Config, make_target: MakeTarget) -> None:
@@ -200,6 +202,7 @@ async def test_phone_possible_but_not_valid_reserved_range(
     assert phone.normalized_value == "+15550100123"
     assert [s.operation for s in phone.normalization_steps] == ["e164"]
     assert phone.provenance_kind is ProvenanceKind.DERIVED
+    assert phone.is_user_seed  # the typed number is an echo of the input: it never scores
     assert meta.type is FindingType.PHONE_METADATA
     assert meta.metadata["region"] == "US"
     assert meta.metadata["country_code"] == 1

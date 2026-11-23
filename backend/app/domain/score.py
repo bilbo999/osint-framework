@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.domain.enums import Severity
+from app.domain.enums import ProvenanceKind, Severity
 
 
 class ConfidenceBreakdown(BaseModel):
@@ -49,6 +49,14 @@ class Contribution(BaseModel):
     relationship_id: UUID | None = None
     points: float = Field(ge=0.0)
     explanation: str
+    provenance_kind: ProvenanceKind = Field(
+        description="Provenance of the finding/relationship behind the points (snapshot)."
+    )
+
+    @property
+    def is_inference(self) -> bool:
+        """INFERRED and CORRELATED data are conclusions, never observations (CLAUDE.md rule 3)."""
+        return self.provenance_kind in {ProvenanceKind.INFERRED, ProvenanceKind.CORRELATED}
 
     @model_validator(mode="after")
     def _one_subject(self) -> Self:
@@ -66,6 +74,9 @@ class CategoryScore(BaseModel):
     raw_points: float = Field(description="Σ contributions.points, before saturation.")
     score: float = Field(description="min(max_points, raw_points).")
     capped: bool = Field(description="True when the category saturated at max_points.")
+    is_synthetic: bool = Field(
+        default=False, description="True when any contribution comes from synthetic data."
+    )
     contributions: list[Contribution] = Field(default_factory=list)
 
 

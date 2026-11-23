@@ -1,13 +1,19 @@
 """Exposure Score 0-100 with seven explainable categories (ADR-008, docs/architecture.md A.3).
 
     contribution   = rule.points * confidence * provenance_multiplier
-    rule result    = its `max_occurrences` best contributions
+    rule result    = its `max_occurrences` best contributions, ONE per exposure (see below)
     category score = min(max_points, Σ rule results)
     total          = Σ category scores
 
 `ExposureCalculator` is pure and takes everything from config/scoring.yaml; the output lists every
 contribution (finding or relationship) so the UI can show exactly what makes up each number.
 Findings that only restate the user's own seeds (`metadata.origin == "user_seed"`) never score.
+
+"Same exposure" (ADR-024): within a rule, findings of the same type and normalized value about the
+same subject are ONE exposure however many collectors or runs reported it, so re-scanning never
+changes the score. The subject is the finding's `relation_hint` when the source stated one (a
+subdomain or IP is the same fact whoever asked) and otherwise the target it was found for (the same
+breach on two different email targets is two exposures). The best contribution represents it.
 Rounding is left to presentation: nothing here is rounded, so Σ contributions == raw_points.
 """
 
@@ -68,6 +74,27 @@ class _Candidate:
     confidence: float
     #: stable tie-breaker (string form of the finding/relationship id)
     key: str
+    #: what makes two candidates "the same exposure" (compared inside one rule)
+    exposure: tuple[object, ...]
+    is_synthetic: bool = False
+
+
+def _exposure_key(finding: Finding) -> tuple[object, ...]:
+    """Identity of the exposure a finding reports (ADR-024)."""
+    hint = finding.relation_hint
+    subject = (hint.subject_type, hint.subject_value) if hint else finding.target_id
+    return (finding.type, finding.normalized_value, subject)
+
+
+def _distinct(ordered: Sequence[_Candidate]) -> list[_Candidate]:
+    """Keep the first (best) candidate of each exposure; `ordered` is already best-first."""
+    seen: set[tuple[object, ...]] = set()
+    kept: list[_Candidate] = []
+    for candidate in ordered:
+        if candidate.exposure not in seen:
+            seen.add(candidate.exposure)
+            kept.append(candidate)
+    return kept
 
 
 class ExposureCalculator:
@@ -86,11 +113,14 @@ class ExposureCalculator:
         by_id = {f.id: f for f in findings}
         scorable = [f for f in findings if not f.is_user_seed]
         eligible_relationships = [r for r in relationships if not self._only_seeds(r, by_id)]
+        synthetic_ids = frozenset(f.id for f in findings if f.is_synthetic)
 
         categories: list[CategoryScore] = []
         used: dict[str, float] = {}  # id -> confidence, each finding/relationship counted once
         for name, category in self._cfg.categories.items():
-            score, candidates = self._category(name, category, scorable, eligible_relationships)
+            score, candidates = self._category(
+                name, category, scorable, eligible_relationships, synthetic_ids
+            )
             categories.append(score)
             used.update({c.key: c.confidence for c in candidates})
 
@@ -120,17 +150,18 @@ class ExposureCalculator:
         category: ExposureCategory,
         findings: Sequence[Finding],
         relationships: Sequence[Relationship],
+        synthetic_ids: frozenset[UUID],
     ) -> tuple[CategoryScore, list[_Candidate]]:
         chosen: list[_Candidate] = []
         for rule in category.rules:
             candidates = (
-                self._relationship_candidates(name, rule, relationships)
+                self._relationship_candidates(name, rule, relationships, synthetic_ids)
                 if rule.kind == "relationship"
                 else self._finding_candidates(name, rule, findings)
             )
             # Best first; the id breaks ties so the outcome never depends on input order.
             candidates.sort(key=lambda c: (-c.contribution.points, c.key))
-            chosen.extend(candidates[: rule.max_occurrences])
+            chosen.extend(_distinct(candidates)[: rule.max_occurrences])
         raw = math.fsum(c.contribution.points for c in chosen)
         return (
             CategoryScore(
@@ -140,6 +171,7 @@ class ExposureCalculator:
                 raw_points=raw,
                 score=min(category.max_points, raw),
                 capped=raw >= category.max_points,
+                is_synthetic=any(c.is_synthetic for c in chosen),
                 contributions=[c.contribution for c in chosen],
             ),
             chosen,
@@ -149,10 +181,12 @@ class ExposureCalculator:
         self, category: str, rule: ExposureRule, findings: Sequence[Finding]
     ) -> list[_Candidate]:
         wanted = set(rule.finding_types)
+        collectors = set(rule.collectors)
         result: list[_Candidate] = []
         for finding in findings:
             if (
                 finding.type not in wanted
+                or (collectors and finding.collector not in collectors)
                 or finding.confidence < self._cfg.min_confidence
                 or not metadata_matches(finding.metadata, rule.metadata_equals)
             ):
@@ -166,6 +200,7 @@ class ExposureCalculator:
                         rule_id=rule.id,
                         finding_id=finding.id,
                         points=points,
+                        provenance_kind=finding.provenance_kind,
                         explanation=self._explain(
                             rule,
                             f"{finding.type.value}: {finding.normalized_value}",
@@ -177,12 +212,18 @@ class ExposureCalculator:
                     ),
                     finding.confidence,
                     str(finding.id),
+                    _exposure_key(finding),
+                    finding.is_synthetic,
                 )
             )
         return result
 
     def _relationship_candidates(
-        self, category: str, rule: ExposureRule, relationships: Sequence[Relationship]
+        self,
+        category: str,
+        rule: ExposureRule,
+        relationships: Sequence[Relationship],
+        synthetic_ids: frozenset[UUID],
     ) -> list[_Candidate]:
         wanted = set(rule.relationship_types)
         result: list[_Candidate] = []
@@ -202,6 +243,7 @@ class ExposureCalculator:
                         rule_id=rule.id,
                         relationship_id=rel.id,
                         points=points,
+                        provenance_kind=rel.provenance_kind,
                         explanation=self._explain(
                             rule,
                             f"{rel.type.value}: {rel.source_entity_id} -> {rel.target_entity_id}",
@@ -213,6 +255,8 @@ class ExposureCalculator:
                     ),
                     rel.confidence,
                     str(rel.id),
+                    (rel.id,),
+                    any(fid in synthetic_ids for fid in rel.finding_ids),
                 )
             )
         return result

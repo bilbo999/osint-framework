@@ -36,6 +36,7 @@ from app.domain.enums import (
     Severity,
 )
 from app.domain.rate_limit import RateLimit
+from app.domain.source import Slug
 
 Unit = Annotated[float, Field(ge=0.0, le=1.0)]
 WEIGHT_TOLERANCE = 1e-6
@@ -295,6 +296,9 @@ class ExposureRule(_Strict):
     finding_types: list[FindingType] = Field(default_factory=list)
     relationship_types: list[RelationType] = Field(default_factory=list)
     metadata_equals: dict[str, JsonValue] = Field(default_factory=dict)
+    #: Only findings emitted by these collectors count (empty = any). Lets a rule name the
+    #: collector whose finding actually describes the target (e.g. the domain's registrant).
+    collectors: list[Slug] = Field(default_factory=list)
     points: PositiveFloat
     max_occurrences: PositiveInt
     explanation: str

@@ -10,7 +10,8 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.db.types import JSONType, UTCDateTime
+from app.db.types import JSONType, UTCDateTime, enum_column
+from app.domain.enums import ProvenanceKind
 
 
 class ScoreRow(Base):
@@ -54,6 +55,8 @@ class ScoreContributionRow(Base):
     )
     points: Mapped[float] = mapped_column(sa.Float)
     explanation: Mapped[str] = mapped_column(sa.Text)
+    #: Snapshot of the provenance behind the points: the finding may be retracted later.
+    provenance_kind: Mapped[ProvenanceKind] = mapped_column(enum_column(ProvenanceKind))
 
     __table_args__ = (
         sa.CheckConstraint("points >= 0", name="points_non_negative"),

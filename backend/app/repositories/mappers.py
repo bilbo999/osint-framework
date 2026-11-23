@@ -385,6 +385,7 @@ def exposure_to_rows(score: ExposureScore) -> tuple[ScoreRow, list[ScoreContribu
             relationship_id=c.relationship_id,
             points=c.points,
             explanation=c.explanation,
+            provenance_kind=c.provenance_kind,
         )
         for position, c in enumerate(score.contributions)
     ]
@@ -402,11 +403,16 @@ def exposure_to_domain(row: ScoreRow, contributions: list[ScoreContributionRow])
                 relationship_id=c.relationship_id,
                 points=c.points,
                 explanation=c.explanation,
+                provenance_kind=c.provenance_kind,
             )
         )
     breakdown = row.breakdown
     categories = [
-        CategoryScore(**item, contributions=by_category.get(item["name"], []))
+        # Scores stored before categories carried the flag inherit the score's (conservative).
+        CategoryScore(
+            **{"is_synthetic": breakdown["is_synthetic"], **item},
+            contributions=by_category.get(item["name"], []),
+        )
         for item in breakdown["categories"]
     ]
     return ExposureScore(
