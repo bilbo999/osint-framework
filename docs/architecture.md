@@ -662,8 +662,20 @@ en algunos casos).
   con un marcador «próximamente» (igual que `/settings/collectors`).
 - Accesibilidad verificada con consultas por rol (cabeceras de tabla, `label`, `aria-sort`); el **foco visible** depende del anillo por
   defecto de Mantine y no es comprobable en jsdom.
-- **No se hizo la verificación manual** `uvicorn` + `npm run dev` con login real: sin PostgreSQL/Redis/Docker en esta máquina no hay
-  usuario con el que iniciar sesión. Sí se comprobó que la API arranca y sirve `/api/v1/openapi.json` (de ahí salen los tipos).
+- **Verificación con la pila real (2026-11-24, Docker: PostgreSQL 17, Redis 7, Neo4j 5).** `alembic upgrade head`, API + worker arq +
+  `npm run dev` y un navegador real (Edge vía Playwright, fuera del repo): redirección a `/login`, login, autodetección «domain»,
+  START con `example.com` (único objetivo, reservado por IANA; el modo demo aún no existe, así que los collectors consultaron las
+  fuentes públicas reales), progreso hasta COMPLETED, resumen (score 9/100, confianza 80 %, 81 findings, 64 entidades, 69 relaciones,
+  5 fuentes), tabla con orden y paginación, listado, logout y rutas protegidas. Un POST con cookie y sin `X-CSRF-Token` da 403, con él
+  pasa. Los 401 y 404 en consola del navegador son los esperados (`/auth/me` sin sesión, score aún sin calcular). `scripts/check.sh`
+  completo en verde (968 tests + 43 de integración con `OSINT_TEST_*`, ruff, black, mypy, lint, typecheck, Vitest, build).
+- *Hallazgos de la verificación real* (corregidos): `/progress` devuelve **una fila por (collector, target)** y los pivotes de IP
+  repiten collectors (`cymru_asn` ×4, `rdap_ip` ×4), así que la lista los mostraba duplicados: ahora se agrupa por collector (gana el
+  estado menos terminado; suma de findings). La pestaña «Analyzed» pasó a «Summary» (chocaba con la etiqueta «Analyzed:» del objetivo).
+- *Hallazgos pendientes (no son del frontend):* (a) los pivotes producen findings duplicados en la tabla (`AS13335` ×4, mismo valor y
+  fuente por target distinto); conviene deduplicar por `normalized_value` + fuente en API o ER; (b) sin parámetro `sort` en
+  `GET /findings`, ordenar por «Confidence» con 81 resultados solo ordena 25 y resulta engañoso: lo correcto es añadir `sort` al
+  endpoint (cambio de API, fuera de 9a); (c) `crtsh` aportó 55 de 81 findings y hará que el grafo de la 9b necesite límites.
 - El bundle supera 500 kB (aviso de Vite); la 9b añadirá Cytoscape: conviene `React.lazy` por ruta entonces.
 
 ## Anexo A — Detalles de referencia

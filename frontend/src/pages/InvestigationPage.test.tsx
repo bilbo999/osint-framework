@@ -97,6 +97,29 @@ describe("progress", () => {
     expect(screen.getByText(/Done · 3 findings/)).toBeInTheDocument();
   });
 
+  it("shows one line per collector when it ran on several targets", async () => {
+    const t2 = "55555555-5555-4555-8555-555555555555";
+    server.use(
+      http.get("*/api/v1/investigations/:id/progress", () =>
+        HttpResponse.json(
+          progress({
+            collectors: [
+              { collector: "rdap_ip", target_id: INV_ID, status: "success", findings: 2, duration_seconds: 1 },
+              { collector: "rdap_ip", target_id: t2, status: "success", findings: 3, duration_seconds: 1 },
+              { collector: "cymru_asn", target_id: INV_ID, status: "success", findings: 1, duration_seconds: 1 },
+              { collector: "cymru_asn", target_id: t2, status: "running", findings: 0, duration_seconds: null },
+            ],
+          }),
+        ),
+      ),
+    );
+    renderInvestigation();
+    const region = await screen.findByRole("region", { name: "Progress" });
+    expect(await within(region).findAllByText("rdap_ip")).toHaveLength(1);
+    expect(within(region).getByText(/Done · 5 findings/)).toBeInTheDocument();
+    expect(within(region).getByText("cymru_asn").closest("li")).toHaveAttribute("data-status", "running");
+  });
+
   it("warns with the failed collectors on COMPLETED_WITH_WARNINGS without hiding results", async () => {
     server.use(
       http.get("*/api/v1/investigations/:id/progress", () =>

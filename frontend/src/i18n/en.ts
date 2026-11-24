@@ -58,6 +58,7 @@ export const en = {
     none: "No sources have started yet.",
   },
   summary: {
+    tab: "Summary",
     exposure: "Exposure score",
     exposureHelp: "How much information about this target is publicly visible (0 = little, 100 = a lot).",
     noScore: "No score yet.",

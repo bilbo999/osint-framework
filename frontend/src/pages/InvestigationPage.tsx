@@ -67,7 +67,7 @@ export function InvestigationPage() {
       <nav aria-label="Investigation sections">
         <Group gap="lg">
           <Anchor component={NavLink} to="summary">
-            {en.summary.target}
+            {en.summary.tab}
           </Anchor>
           <Anchor component={NavLink} to="findings">
             {en.findings.title}

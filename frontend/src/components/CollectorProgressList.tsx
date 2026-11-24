@@ -45,6 +45,30 @@ function Marker({ visual }: { visual: Visual }) {
   }
 }
 
+// What to show when one collector ran on several targets (pivots): the least finished state wins.
+const PRECEDENCE: Visual[] = ["running", "waiting", "problem", "done", "skipped"];
+
+export interface CollectorRow {
+  collector: string;
+  visual: Visual;
+  findings: number;
+}
+
+/** `/progress` has one entry per (collector, target); users care about one line per collector. */
+export function groupByCollector(collectors: CollectorProgress[]): CollectorRow[] {
+  const rows = new Map<string, CollectorRow>();
+  for (const c of collectors) {
+    const visual = visualOf(c.status);
+    const row = rows.get(c.collector);
+    if (!row) rows.set(c.collector, { collector: c.collector, visual, findings: c.findings });
+    else {
+      row.findings += c.findings;
+      if (PRECEDENCE.indexOf(visual) < PRECEDENCE.indexOf(row.visual)) row.visual = visual;
+    }
+  }
+  return [...rows.values()];
+}
+
 export interface CollectorProgressListProps {
   collectors: CollectorProgress[];
   status: InvestigationStatus;
@@ -54,6 +78,7 @@ export interface CollectorProgressListProps {
 
 /** ✓ done · spinner/bar running · ○ waiting · ✗ problem. Failures warn but never hide results. */
 export function CollectorProgressList({ collectors, status, total, finished }: CollectorProgressListProps) {
+  const rows = groupByCollector(collectors);
   const failed = collectors.filter((c) => visualOf(c.status) === "problem");
   const percent = total > 0 ? Math.round((finished / total) * 100) : 0;
   return (
@@ -71,16 +96,16 @@ export function CollectorProgressList({ collectors, status, total, finished }: C
           {en.progress.warningBody} {[...new Set(failed.map((c) => c.collector))].join(", ")}
         </Alert>
       )}
-      {collectors.length === 0 ? (
+      {rows.length === 0 ? (
         <Text size="sm" c="dimmed">
           {en.progress.none}
         </Text>
       ) : (
         <List listStyleType="none" spacing="xs">
-          {collectors.map((c) => {
-            const visual = visualOf(c.status);
+          {rows.map((c) => {
+            const visual = c.visual;
             return (
-              <List.Item key={`${c.collector}:${c.target_id}`} data-status={visual}>
+              <List.Item key={c.collector} data-status={visual}>
                 <Group gap="sm" wrap="nowrap">
                   <Marker visual={visual} />
                   <Text size="sm" fw={500}>
