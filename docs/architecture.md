@@ -620,6 +620,52 @@ producto prefiere otra cosa, es el único punto de este lote que cambia comporta
 (10) *Pendiente.* La caducidad (`ADR-026`) y el rate limit por IP siguen sin medirse con carga real; `OSINT_SECRET_KEY` sin uso y
 `/metrics` sin autenticación (ADR-022) siguen para la Fase 13.
 
+### ADR-028 — Fase 9a: frontend base (shell, auth, flujo simple, progreso, resumen y findings)
+(1) *Estructura.* `services/http.ts` es el único sitio con `fetch` (regla ESLint `no-restricted-globals`; tampoco se permite
+`dangerouslySetInnerHTML`). Añade `X-CSRF-Token` solo en POST/PUT/PATCH/DELETE: el token sale del login (en memoria) y, tras
+recargar la página, de la cookie legible `osint_session_csrf`; nada se guarda en `localStorage`. Un 401 llama al manejador de
+sesión caducada (limpia la caché y va a `/login`), salvo en `/auth/login` y `/auth/me`, donde el 401 es una respuesta normal.
+Todo `Problem` (RFC 9457) pasa a `ApiError` tipado. Textos en `src/i18n/en.ts`; constantes que reflejan el YAML en `src/config.ts`.
+(2) *Progreso.* `useProgress` hace polling con `refetchInterval` condicional (solo `queued|running` o sin datos): se detiene al
+terminar, al desmontar y al cambiar de investigación (la clave de la query incluye el id). `COMPLETED_WITH_WARNINGS` avisa con los
+collectors fallidos sin ocultar resultados. Los conteos del resumen llevan el estado en su clave, así que se recalculan al acabar.
+(3) *Flujo simple.* `detectTargetType` autodetecta y el tipo sigue siendo editable (organización nunca se adivina). Orden en
+el START: investigación (nombre = el valor, ≤200) → target → scan; si el target o el scan fallan se borra la investigación vacía.
+(4) *Procedencia.* `ProvenanceBadge`: OBSERVED «Observado», DERIVED «Derivado», INFERRED/CORRELATED «Inferencia» (outline naranja +
+tooltip). Los textos están en inglés (Observed / Derived / Inference) porque el i18n completo queda fuera de alcance.
+(5) *Toolchain (TypeScript 7).* `typescript@7` no expone la API JS: (a) `openapi-typescript` no arranca, por eso `npm run gen:api` lo
+ejecuta con `npx -p typescript@5.9.3 -p openapi-typescript@7.13.0` (el fichero generado se commitea); (b) `typescript-eslint` aborta con
+TS 7, así que `npm run lint` precarga `scripts/ts6-for-eslint.cjs`, que redirige `require("typescript")` a `@typescript/typescript6`
+(solo en el proceso de lint) y `overrides` en `package.json` evita el conflicto de peers. Retirar ambos apaños cuando
+typescript-eslint soporte TS ≥ 7.1. MSW 3 usa `onUnhandledFrame` (no `onUnhandledRequest`).
+(6) *Trampa de Windows.* Vitest falla con «failed to find the runner» si el cwd usa la unidad en minúscula (`c:\…`): duplica el
+módulo `vitest`. Ejecutar `npm test` desde un shell cuyo cwd sea `C:\…` (PowerShell lo normaliza; Git Bash con `cd /c/...` no basta
+en algunos casos).
+
+**Desviaciones respecto a `phase-09a.md`** (las marcadas ⚠ contradicen directamente lo planeado):
+- ⚠ `openapi-typescript` **no** es `devDependency` (ver (5)): `gen:api` lo descarga con `npx` en cada ejecución (necesita red).
+- ⚠ `FindingsTable`: la API no tiene parámetro de ordenación, así que «ordenar» reordena **solo la página cargada**, no el conjunto.
+- ⚠ `FindingsTableProps.initialFilters.provenance` es un array (firma de la fase) pero `GET /findings` acepta **un único** valor: se
+  aplica solo el primero y el selector de la UI es de valor único.
+- ⚠ `DemoBanner` se muestra solo por `is_synthetic` (investigación o `/progress`): la API no expone ningún otro indicador de «modo
+  demo» y no se añadió endpoint. Es fijo (`position: sticky`) dentro de la página de investigación, no en el layout global.
+- ⚠ `progress_poll_interval_seconds` no se lee de la configuración: el frontend no puede leer el YAML y no hay endpoint de ajustes;
+  el 2 s vive duplicado en `src/config.ts` (`PROGRESS_POLL_INTERVAL_MS`).
+- ⚠ Se **eliminaron** los restos de la Fase 1 (`services/api.ts`, `types/api.ts`, `hooks/useHealth.ts`, `components/BackendStatus.tsx`,
+  `pages/HomePage.tsx`): ya no se usan y rompían la regla «un único cliente HTTP»; se pierde el indicador «Backend online».
+- `useProgress` devuelve además `isSynthetic`, `total`, `finished`, `error` e `isLoading` (aditivo sobre la firma de la fase).
+- Archivos extra no listados: `src/config.ts`, `src/i18n/en.ts`, `src/types/index.ts`, `src/test/{server.ts,utils.tsx}`,
+  `scripts/ts6-for-eslint.cjs`; `package.json` añade `@testing-library/jest-dom`, `@testing-library/dom`, `@eslint/js`, `globals`,
+  `eslint-plugin-react-hooks`, `postcss-simple-vars`, `@typescript/typescript6`.
+- «Fuentes» del resumen = `source` de los collectors con estado `success` y findings > 0 (cruzado con `GET /collectors`);
+  entidades y relaciones se cuentan con el `total` de una página de 1 elemento. Las pestañas de la 9b no se enlazan: sus rutas existen
+  con un marcador «próximamente» (igual que `/settings/collectors`).
+- Accesibilidad verificada con consultas por rol (cabeceras de tabla, `label`, `aria-sort`); el **foco visible** depende del anillo por
+  defecto de Mantine y no es comprobable en jsdom.
+- **No se hizo la verificación manual** `uvicorn` + `npm run dev` con login real: sin PostgreSQL/Redis/Docker en esta máquina no hay
+  usuario con el que iniciar sesión. Sí se comprobó que la API arranca y sirve `/api/v1/openapi.json` (de ahí salen los tipos).
+- El bundle supera 500 kB (aviso de Vite); la 9b añadirá Cytoscape: conviene `React.lazy` por ruta entonces.
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)

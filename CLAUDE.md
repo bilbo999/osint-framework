@@ -22,6 +22,8 @@ uv run ruff check .                        # lint   (ruff check --fix . para aut
 uv run black --check .                     # formato (black . para aplicar)
 uv run mypy                                # tipos (strict)
 cd frontend && npm ci && npm run dev       # UI en :5173 (proxy /api -> :8000)
+cd frontend && npm run lint && npm test -- --run   # ESLint + Vitest (desde un cwd con unidad en MAYÚSCULA, ver ADR-028 (6))
+cd frontend && npm run gen:api             # regenera src/types/openapi.d.ts (backend en :8000)
 cd frontend && npm run build               # tsc -b + vite build
 scripts/check.sh                           # todas las comprobaciones de backend y frontend
 docker compose up --build                  # entorno completo (a partir de la Fase 13a)
@@ -68,4 +70,5 @@ docker compose up --build                  # entorno completo (a partir de la Fa
 - Fase 5 (entity resolution + motor de correlación): completada (ver ADR-019). 
 - Fase 6 (Neo4j + grafo: sync por outbox, consultas, export): completada (ver ADR-020).
 - Fase 7 (Exposure Score + Confidence: cálculo explicable dirigido por `scoring.yaml`): completada (ver ADR-021).
-- Fase 8 (API REST completa + autenticación + auditoría): completada (ver ADR-022; incluye desviaciones ⚠). Siguiente: `docs/phases/phase-09.md`.
+- Fase 8 (API REST completa + autenticación + auditoría): completada (ver ADR-022; incluye desviaciones ⚠). 
+- Fase 9a (frontend base: shell, auth, flujo simple, progreso, resumen, findings): completada (ver ADR-028; incluye desviaciones ⚠). Siguiente: `docs/phases/phase-09b.md`.

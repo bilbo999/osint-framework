@@ -10,5 +10,8 @@ uv run mypy
 uv run pytest -q
 
 cd "$ROOT/frontend"
+npm run lint
+npm run typecheck
+npm test -- --run
 npm run build
 echo "All checks passed."
