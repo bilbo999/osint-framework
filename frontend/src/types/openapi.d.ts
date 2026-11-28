@@ -806,7 +806,11 @@ export interface components {
              */
             created_at: string;
         };
-        /** CategoryScore */
+        /**
+         * CategoryScore
+         * @description One of the seven categories. `score` is raw (saturated at max_points); `normalized` is
+         *     score / attainable_max. The coverage fields are None only in scores stored before ADR-029.
+         */
         CategoryScore: {
             /** Name */
             name: string;
@@ -837,6 +841,24 @@ export interface components {
             is_synthetic: boolean;
             /** Contributions */
             contributions?: components["schemas"]["Contribution"][];
+            /**
+             * Attainable Max
+             * @description What the collectors that succeeded could reach.
+             */
+            attainable_max?: number | null;
+            /**
+             * Coverage
+             * @description attainable_max / max_points.
+             */
+            coverage?: number | null;
+            coverage_status?: components["schemas"]["CoverageStatus"] | null;
+            /**
+             * Normalized
+             * @description score / attainable_max; None when not evaluated (not measured is not 0).
+             */
+            normalized?: number | null;
+            /** Rules */
+            rules?: components["schemas"]["RuleCoverage"][];
         };
         /** CategoryScoreRead */
         CategoryScoreRead: {
@@ -848,7 +870,10 @@ export interface components {
             max_points: number;
             /** Raw Points */
             raw_points: number;
-            /** Score */
+            /**
+             * Score
+             * @description Raw score of the category: min(max_points, raw_points).
+             */
             score: number;
             /** Capped */
             capped: boolean;
@@ -856,6 +881,23 @@ export interface components {
             is_synthetic: boolean;
             /** Contributions */
             contributions: components["schemas"]["ContributionRead"][];
+            /**
+             * Attainable Max
+             * @description Most this category could score with the collectors that succeeded. Null in scores stored before the normalized scale (ADR-029).
+             */
+            attainable_max: number | null;
+            /**
+             * Coverage
+             * @description attainable_max / max_points, in [0, 1]. Null in scores stored before the normalized scale (ADR-029).
+             */
+            coverage: number | null;
+            /** @description complete | partial | not_evaluated (nothing could be measured). Null in scores stored before the normalized scale (ADR-029). */
+            coverage_status: components["schemas"]["CoverageStatus"] | null;
+            /**
+             * Normalized
+             * @description score / attainable_max, in [0, 1]. Null when the category is not_evaluated: not evaluated is not 0. Null in scores stored before the normalized scale (ADR-029).
+             */
+            normalized: number | null;
         };
         /** CollectorProgressRead */
         CollectorProgressRead: {
@@ -1020,6 +1062,8 @@ export interface components {
             explanation: string;
             /** @description Provenance of the finding/relationship behind the points (snapshot). */
             provenance_kind: components["schemas"]["ProvenanceKind"];
+            /** @description Inputs at computation time (None in scores before ADR-029). */
+            snapshot?: components["schemas"]["ContributionSnapshot"] | null;
         };
         /** ContributionRead */
         ContributionRead: {
@@ -1038,7 +1082,56 @@ export interface components {
             provenance_kind: components["schemas"]["ProvenanceKind"];
             /** Is Inference */
             is_inference: boolean;
+            /**
+             * Confidence
+             * @description Confidence of the finding/relationship when the score was computed. Null in scores stored before the normalized scale (ADR-029).
+             */
+            confidence: number | null;
         };
+        /**
+         * ContributionSnapshot
+         * @description What a contribution rested on WHEN it was computed (ADR-029 (9)). Confidences are
+         *     recomputed on every run and relationships can be retracted, so without this copy an old score
+         *     could not be explained or recomputed.
+         */
+        ContributionSnapshot: {
+            /** Confidence */
+            confidence: number;
+            /** @description The confidence breakdown stored at the time (None if absent). */
+            breakdown?: components["schemas"]["ConfidenceBreakdown"] | null;
+            /**
+             * Multiplier
+             * @description exposure.provenance_multipliers[kind] used.
+             */
+            multiplier: number;
+            /**
+             * Subject Kind
+             * @enum {string}
+             */
+            subject_kind: "finding" | "relationship";
+            /**
+             * Subject Type
+             * @description Finding type or relationship type.
+             */
+            subject_type: string;
+            /**
+             * Normalized Value
+             * @description Normalized value of the finding (None for relationships).
+             */
+            normalized_value?: string | null;
+            /**
+             * Subject
+             * @description Who the exposure is about: relation hint, target, or the linked entities.
+             */
+            subject?: string | null;
+        };
+        /**
+         * CoverageStatus
+         * @description How much of an Exposure category the collectors that succeeded could measure (ADR-029 (6)).
+         *     NOT_EVALUATED is not 0: nothing could be looked at, so there is no score to show.
+         * @enum {string}
+         */
+        CoverageStatus: "complete" | "partial" | "not_evaluated";
         /** EntityRead */
         EntityRead: {
             /**
@@ -1204,6 +1297,29 @@ export interface components {
              * @default 0
              */
             confidence: number;
+            /**
+             * Normalized Total
+             * @description total / attainable_max x 100.
+             */
+            normalized_total?: number | null;
+            /** Attainable Max */
+            attainable_max?: number | null;
+            /**
+             * Coverage
+             * @description attainable_max / total_max.
+             */
+            coverage?: number | null;
+            /**
+             * Scale Version
+             * @description Two scores are comparable only with the same scale_version.
+             */
+            scale_version?: string | null;
+            /**
+             * Reference At
+             * @description The single instant used for freshness and for the score.
+             */
+            reference_at?: string | null;
+            scale_basis?: components["schemas"]["ScaleBasis"] | null;
         };
         /** ExposureScoreRead */
         ExposureScoreRead: {
@@ -1217,7 +1333,10 @@ export interface components {
              * Format: uuid
              */
             investigation_id: string;
-            /** Total */
+            /**
+             * Total
+             * @description Raw Exposure Score: Σ category scores over a fixed 100.
+             */
             total: number;
             /** Total Max */
             total_max: number;
@@ -1236,6 +1355,36 @@ export interface components {
             is_synthetic: boolean;
             /** Confidence */
             confidence: number;
+            /**
+             * Normalized Total
+             * @description Exposure Score to present: total / attainable_max x 100, in [0, 100]. Read it with `coverage`. Null in scores stored before the normalized scale (ADR-029).
+             */
+            normalized_total: number | null;
+            /**
+             * Attainable Max
+             * @description Most the collectors that succeeded could score in total. Null in scores stored before the normalized scale (ADR-029).
+             */
+            attainable_max: number | null;
+            /**
+             * Coverage
+             * @description attainable_max / total_max, in [0, 1]: how much could be measured. Null in scores stored before the normalized scale (ADR-029).
+             */
+            coverage: number | null;
+            /**
+             * Scale Version
+             * @description Version of the scale; only scores with the same one are comparable. Null in scores stored before the normalized scale (ADR-029).
+             */
+            scale_version: string | null;
+            /**
+             * Reference At
+             * @description Instant used for the freshness of the confidences and the score. Null in scores stored before the normalized scale (ADR-029).
+             */
+            reference_at: string | null;
+            /**
+             * Is Legacy Scale
+             * @description True for a score stored before ADR-029: raw total only, no coverage.
+             */
+            is_legacy_scale: boolean;
         };
         /**
          * FindingDetail
@@ -1818,6 +1967,43 @@ export interface components {
          * @enum {string}
          */
         Role: "admin" | "analyst" | "viewer";
+        /**
+         * RuleCoverage
+         * @description Whether a rule could score in this investigation and the most it could add (ADR-029).
+         */
+        RuleCoverage: {
+            /** Rule Id */
+            rule_id: string;
+            /** Attainable */
+            attainable: boolean;
+            /**
+             * Rule Max
+             * @description points x max_occurrences.
+             */
+            rule_max: number;
+        };
+        /**
+         * ScaleBasis
+         * @description What the scale of a score was built from besides scoring.yaml (ADR-029 (9), (10)).
+         */
+        ScaleBasis: {
+            /** Formula Version */
+            formula_version: number;
+            /**
+             * Active Collectors
+             * @description Collector -> discoverable types, sorted (only collectors that succeeded).
+             */
+            active_collectors: {
+                [key: string]: components["schemas"]["FindingType"][];
+            };
+            /** Correlation Active */
+            correlation_active: boolean;
+            /**
+             * Extra Attainable Rules
+             * @description Rules only attainable because something scored in them (union rule).
+             */
+            extra_attainable_rules?: string[];
+        };
         /** ScanAccepted */
         ScanAccepted: {
             /** Job Id */
@@ -1849,7 +2035,10 @@ export interface components {
              * Format: uuid
              */
             investigation_id: string;
-            /** Exposure */
+            /**
+             * Exposure
+             * @description Raw total (see ExposureScoreRead.total).
+             */
             exposure: number;
             /** Confidence */
             confidence: number;
@@ -1862,6 +2051,21 @@ export interface components {
             computed_at: string;
             /** Is Synthetic */
             is_synthetic: boolean;
+            /**
+             * Normalized Total
+             * @description Normalized total; compare only items with the same scale_version. Null in scores stored before the normalized scale (ADR-029).
+             */
+            normalized_total: number | null;
+            /**
+             * Coverage
+             * @description How much could be measured, in [0, 1]. Null in scores stored before the normalized scale (ADR-029).
+             */
+            coverage: number | null;
+            /**
+             * Scale Version
+             * @description Version of the scale. Null in scores stored before the normalized scale (ADR-029).
+             */
+            scale_version: string | null;
         };
         /**
          * Severity

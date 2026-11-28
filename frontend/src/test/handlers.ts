@@ -1,6 +1,7 @@
 // MSW mocks. Only reserved example values (example.com, 192.0.2.0/24): no real data, no real APIs.
 import { HttpResponse, http } from "msw";
 import type {
+  ExposureScoreRead,
   FindingRead,
   InvestigationRead,
   ProgressRead,
@@ -84,6 +85,42 @@ export const finding = (n: number, over: Partial<FindingRead> = {}): FindingRead
   is_synthetic: false,
   ...over,
 });
+
+export const score = (over: Partial<ExposureScoreRead> = {}): ExposureScoreRead => ({
+  id: "44444444-4444-4444-8444-444444444444",
+  investigation_id: INV_ID,
+  total: 42,
+  total_max: 100,
+  categories: [],
+  scoring_hash: "h",
+  scoring_version: 1,
+  computed_at: NOW,
+  is_synthetic: false,
+  confidence: 0.73,
+  normalized_total: 51,
+  attainable_max: 83,
+  coverage: 0.83,
+  scale_version: "a".repeat(64),
+  reference_at: NOW,
+  is_legacy_scale: false,
+  ...over,
+});
+
+/** A category no collector could look at: `normalized` is null, never 0. */
+export const notEvaluatedCategory: ExposureScoreRead["categories"][number] = {
+  name: "credential",
+  label: "Credential exposure",
+  max_points: 25,
+  raw_points: 0,
+  score: 0,
+  capped: false,
+  is_synthetic: false,
+  contributions: [],
+  attainable_max: 0,
+  coverage: 0,
+  coverage_status: "not_evaluated",
+  normalized: null,
+};
 
 const page = <T>(items: T[], total = items.length) => ({ items, total, limit: 25, offset: 0 });
 

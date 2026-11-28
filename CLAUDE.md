@@ -72,5 +72,5 @@ docker compose up --build                  # entorno completo (a partir de la Fa
 - Fase 7 (Exposure Score + Confidence: cálculo explicable dirigido por `scoring.yaml`): completada (ver ADR-021).
 - Fase 8 (API REST completa + autenticación + auditoría): completada (ver ADR-022; incluye desviaciones ⚠). 
 - Fase 9a (frontend base: shell, auth, flujo simple, progreso, resumen, findings): completada (ver ADR-028; incluye desviaciones ⚠).
-- Revisión 2 (Exposure Score normalizado por cobertura): decidida (ADR-029), pendiente de implementar. Siguiente:
-  `docs/phases/revision-02.md`, y después `docs/phases/phase-09b.md`.
+- Revisión 2 (exposure normalizado): completada (ver ADR-029; incluye desviaciones ⚠). Siguiente:
+  `docs/phases/phase-09b.md`.

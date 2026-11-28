@@ -10,6 +10,9 @@ limits, ejecución individual, logs de ejecución, export JSON).
 - Fase 9a: `AppLayout`, `services/http.ts`, hooks, `ProvenanceBadge`, `FindingsTable`, rutas registradas.
 - Fase 8: `/graph/*`, `/scores/*`, `/evidence/{id}`, `/findings/{id}`, `/reports*`, `/collectors*`,
   `/collectors/runs`, `/investigations/{id}/export`.
+- Revisión 2 (ADR-029): `/scores/{id}` trae `normalized_total`, `coverage`, `scale_version`, `reference_at` e
+  `is_legacy_scale`, y por categoría `normalized`, `attainable_max`, `coverage` y `coverage_status`. El resumen
+  (9a) ya muestra la puntuación normalizada con su cobertura.
 - Fase 11 (para generar/descargar informes reales; mientras tanto la UI maneja el 501).
 
 ## Archivos a crear o modificar (rutas exactas)
@@ -27,6 +30,12 @@ limits, ejecución individual, logs de ejecución, export JSON).
 - ADR-009: Cytoscape.js con layout `fcose`; el backend entrega `elements` en formato Cytoscape (Fase 6).
 - ADR-008: el desglose viene de `/scores/{id}`; cada categoría abre `ContributionsDrawer` con sus
   contribuciones (regla, explicación, puntos, finding enlazado). Si `capped`, mostrar "limitado a N".
+- ADR-029: `ExposureBreakdown` muestra por categoría `normalized` (como porcentaje), la puntuación bruta sobre
+  el alcanzable (`score`/`attainable_max`) y un badge de `coverage_status`. Una categoría `not_evaluated` muestra
+  «Not evaluated», nunca 0 (ni barra vacía). Un score con `is_legacy_scale` muestra `score/max_points` sin badges y
+  se rotula como escala anterior. La confianza de cada contribución es la de `ContributionRead.confidence`.
+- ADR-029 (10): si se dibuja el historial (`ScoreHistoryItem`), no se unen en una misma tendencia scores con
+  distinta `scale_version` (ni los de escala anterior).
 - §A.1: aristas INFERRED/CORRELATED con línea discontinua y etiqueta "posible"; nunca igual que OBSERVED.
 - La vista de evidencia muestra `content` como texto preformateado (JSON con indentación), nunca HTML.
 - Modo avanzado oculto por defecto; un interruptor en la cabecera lo activa (preferencia local, no seguridad).
@@ -43,7 +52,7 @@ export function useGraph(investigationId: string, filters: GraphFilters): UseQue
 export async function expandNode(investigationId: string, entityId: string, depth?: number): Promise<CytoscapeGraph>;
 export async function shortestPath(investigationId: string, from: string, to: string): Promise<CytoscapeGraph | null>;
 
-export interface ExposureBreakdownProps { score: ExposureScore; onCategoryClick: (category: string) => void }
+export interface ExposureBreakdownProps { score: ExposureScoreRead; onCategoryClick: (category: string) => void }
 export interface TimelineItem { timestamp: string; findingId: string; type: FindingType; value: string;
                                 source: string; provenance: ProvenanceKind }
 ```
@@ -54,7 +63,9 @@ marcados como "fecha en la fuente" frente a "fecha de obtención".
 - `graphStyle`: un estilo por `EntityType`; aristas no-OBSERVED discontinuas.
 - `GraphView` (Cytoscape mockeado o `headless: true`): aplica filtros (min confianza, tipos), expande nodo
   fusionando elementos sin duplicados, muestra aviso si `truncated`.
-- `ExposureBreakdown`: 7 categorías con `score/max_points`; clic ⇒ drawer con contribuciones y enlaces a findings.
+- `ExposureBreakdown`: 7 categorías con `normalized`, `score`/`attainable_max` y badge de `coverage_status`; una
+  `not_evaluated` muestra «Not evaluated» y no «0»; un score histórico se ve como escala anterior; clic ⇒ drawer
+  con contribuciones y enlaces a findings.
 - `EvidenceViewer`: muestra sha256, fuente, fecha, `request_summary`; contenido con `<script>` se ve como texto.
 - `ProvenanceTrail`: finding INFERRED muestra la cadena `derived_from` hasta las evidencias.
 - Collectors settings (MSW): activar/desactivar, editar timeout/rate limit (validación), API key enmascarada

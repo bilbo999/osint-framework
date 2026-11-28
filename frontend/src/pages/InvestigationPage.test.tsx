@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { Route, Routes } from "react-router";
-import { INV_ID, investigation, progress } from "../test/handlers.ts";
+import { INV_ID, investigation, notEvaluatedCategory, progress, score } from "../test/handlers.ts";
 import { server } from "../test/server.ts";
 import { renderApp } from "../test/utils.tsx";
 import { FindingsTab } from "./FindingsTab.tsx";
@@ -14,19 +15,6 @@ vi.mock("../config.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config.ts")>()),
   PROGRESS_POLL_INTERVAL_MS: 25,
 }));
-
-const score = {
-  id: "44444444-4444-4444-8444-444444444444",
-  investigation_id: INV_ID,
-  total: 42,
-  total_max: 100,
-  categories: [],
-  scoring_hash: "h",
-  scoring_version: 1,
-  computed_at: "2026-01-01T00:00:00Z",
-  is_synthetic: false,
-  confidence: 0.73,
-};
 
 function renderInvestigation(tab: "summary" | "findings" = "summary") {
   return renderApp(
@@ -150,7 +138,7 @@ describe("progress", () => {
 describe("summary", () => {
   it("shows score, average confidence, counts and sources", async () => {
     server.use(
-      http.get("*/api/v1/scores/:id", () => HttpResponse.json(score)),
+      http.get("*/api/v1/scores/:id", () => HttpResponse.json(score())),
       http.get("*/api/v1/findings", () => HttpResponse.json({ items: [], total: 12, limit: 1, offset: 0 })),
       http.get("*/api/v1/collectors", () =>
         HttpResponse.json([
@@ -161,7 +149,10 @@ describe("summary", () => {
     );
     renderInvestigation();
 
-    expect(await screen.findByRole("img", { name: "Exposure score: 42 / 100" })).toBeInTheDocument();
+    // The normalized total (51), not the raw one (42), together with its coverage.
+    expect(await screen.findByRole("img", { name: "Exposure score: 51 / 100" })).toBeInTheDocument();
+    expect(screen.getByText("Coverage 83%")).toBeInTheDocument();
+    expect(screen.queryByText("Previous scale, no coverage")).not.toBeInTheDocument();
     expect(screen.getByText("73%")).toBeInTheDocument();
     expect(await screen.findByLabelText("Findings: 12")).toBeInTheDocument();
     expect(await screen.findByLabelText("Items found: 7")).toBeInTheDocument();
@@ -170,6 +161,45 @@ describe("summary", () => {
     expect(await screen.findByText("dns")).toBeInTheDocument();
     expect(screen.getByText("rdap")).toBeInTheDocument();
     expect(screen.queryByText("DEMO / SYNTHETIC DATA")).not.toBeInTheDocument();
+  });
+
+  it("explains the coverage when a category could not be evaluated", async () => {
+    server.use(
+      http.get("*/api/v1/scores/:id", () =>
+        HttpResponse.json(
+          score({ total: 20, normalized_total: 37.7, attainable_max: 53, coverage: 0.53, categories: [notEvaluatedCategory] }),
+        ),
+      ),
+    );
+    renderInvestigation();
+
+    expect(await screen.findByRole("img", { name: "Exposure score: 38 / 100" })).toBeInTheDocument();
+    await userEvent.hover(screen.getByText("Coverage 53%"));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("does not count as zero");
+    expect(tooltip).toHaveTextContent("Scale version aaaaaaaa.");
+  });
+
+  it("labels a score of the previous scale and shows its raw total without coverage", async () => {
+    server.use(
+      http.get("*/api/v1/scores/:id", () =>
+        HttpResponse.json(
+          score({
+            normalized_total: null,
+            attainable_max: null,
+            coverage: null,
+            scale_version: null,
+            reference_at: null,
+            is_legacy_scale: true,
+          }),
+        ),
+      ),
+    );
+    renderInvestigation();
+
+    expect(await screen.findByRole("img", { name: "Exposure score: 42 / 100" })).toBeInTheDocument();
+    expect(screen.getByText("Previous scale, no coverage")).toBeInTheDocument();
+    expect(screen.queryByText(/^Coverage/)).not.toBeInTheDocument();
   });
 
   it("says so when there is no score yet", async () => {

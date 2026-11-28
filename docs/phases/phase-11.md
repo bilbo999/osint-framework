@@ -7,6 +7,7 @@ SPECS.md §19, separando claramente hechos observados de inferencias, y almacena
 ## Dependencias (fases previas y contratos que usa)
 - Fase 2: tabla/repositorio `reports`; datos de investigación, targets, findings, evidencias, collector_runs.
 - Fase 5: entidades y relaciones. Fase 7: `ExposureScore`, `ConfidenceBreakdown`.
+- Revisión 2 (ADR-029): puntuación normalizada, cobertura, versión de la escala e instantánea por contribución.
 - Fase 8: `POST /reports`, `GET /reports/{id}/download` (hoy devuelven 501). `settings.reports`, `settings.demo.banner`.
 
 ## Archivos a crear o modificar (rutas exactas)
@@ -28,6 +29,11 @@ SPECS.md §19, separando claramente hechos observados de inferencias, y almacena
 - Ficheros en `settings.reports.output_dir/<investigation_id>/<report_id>.<ext>`; en BD: formato, ruta,
   tamaño, `sha256`, `generated_at`, `generated_by`. Borrar la investigación borra los ficheros.
 - Secciones "Hechos observados" (OBSERVED/DERIVED) e "Inferencias y correlaciones" (INFERRED/CORRELATED) separadas.
+- ADR-029: la sección «Exposure Score» muestra `normalized_total` con la cobertura global, la puntuación bruta,
+  `scale_version`, `reference_at` y, por categoría, `normalized`, alcanzable, cobertura y estado. Una categoría
+  `not_evaluated` se escribe «no evaluada», nunca 0. Un score anterior a la revisión se rotula «escala anterior,
+  sin cobertura» y solo da la puntuación bruta. La confianza de cada contribución sale de su instantánea, no del
+  finding actual.
 - `include_raw_evidence: false` por defecto: el informe muestra hash, fuente y resumen, no el contenido crudo.
 - Investigaciones sintéticas: `demo.banner` en cabecera y pie de cada página/fichero (también en CSV y JSON).
 - Jinja2 con `autoescape=True` siempre.
@@ -60,9 +66,15 @@ Orden de secciones (HTML/PDF/JSON): 1 Información de la investigación · 2 Obj
 4 Fuentes · 5 Findings (observados | inferencias) · 6 Entidades · 7 Relaciones · 8 Evidencias ·
 9 Exposure Score (con contribuciones) · 10 Confidence · 11 Timeline · 12 Limitaciones · 13 Timestamp de recopilación.
 CSV: ZIP con `findings.csv`, `entities.csv`, `relationships.csv`, `evidence.csv`, `exposure.csv`, `README.txt`.
+`exposure.csv` (una fila por contribución, y una fila por categoría sin contribuciones) añade a sus columnas
+`category_normalized`, `category_attainable_max`, `category_coverage`, `coverage_status`, `normalized_total`,
+`coverage`, `scale_version`, `reference_at` y `contribution_confidence`. En `not_evaluated`,
+`category_normalized` va vacío (no `0`).
 
 ## Tests requeridos (unitarios, integración; sin APIs externas reales)
 - Snapshot: separa findings por provenance; incluye collectors fallidos en limitaciones.
+- Exposure (HTML y CSV): cobertura, `scale_version` y `reference_at`; categoría «no evaluada» sin 0; score de
+  escala anterior rotulado.
 - JSON: validación contra `ReportSnapshot.model_json_schema()`; golden estable (reloj y uuid fijos).
 - HTML: contiene las 13 secciones en orden (buscar `id="section-…"`), escapa `<script>` de un finding,
   muestra el banner sintético cuando procede, las inferencias tienen la etiqueta "Inferencia".

@@ -686,7 +686,7 @@ en algunos casos).
 - El bundle supera 500 kB (aviso de Vite); la 9b añadirá Cytoscape: conviene `React.lazy` por ruta entonces.
 
 ### ADR-029 — Revisión 2: Exposure Score normalizado por cobertura (amplía ADR-008; sustituye a ADR-024 (4); amplía ADR-021 (1), (4) y (6))
-**Estado:** aceptado; lote 1 (backend) implementado el 2026-11-28, lote 2 (frontend y documentación) pendiente
+**Estado:** aceptado; implementado el 2026-11-28 (lote 1, backend; lote 2, frontend y documentación)
 (plan: `docs/phases/revision-02.md`; desviaciones al final del ADR). Decidido el 2026-11-28.
 (1) *Motivo.* Con los collectors incorporados no se puede alcanzar `contact.*` ni `identity.person_name` (ADR-024 (4)). Además, un
 collector que no funcionó (sin clave, timeout…) deja su categoría en 0. Una puntuación sobre 100 fijo confunde "no medido" con "sin
@@ -795,6 +795,25 @@ sin un DTO aparte, y un score nuevo no puede quedar a medias.
 - Verificación: `scripts/check.sh` en verde (1007 tests de backend, 43 saltados; 60 de Vitest; build). Integración con PostgreSQL 17
   real (`osint_test`): 9 en verde, con `downgrade 0007` / `upgrade` / `alembic check` sin deriva. No se ejecutaron los de Neo4j ni los
   de Redis (no cambian en esta revisión).
+
+*Lote 2 (frontend y documentación)* (⚠ = contradice el texto anterior o el del plan):
+- El resumen muestra `normalized_total` sobre 100 (es un porcentaje por definición, no `total_max`) con «Coverage NN %»; un score
+  de escala anterior muestra `total`/`total_max`, el anillo en gris y «Previous scale, no coverage». `ScoreGauge` gana las props
+  `coverage` (obligatoria, `null` = escala anterior) y `scaleVersion`.
+- ⚠ (plan, paso 9) Además de explicar la cobertura, el tooltip muestra la versión de la escala abreviada (8 caracteres): el paso 11
+  pide verla y el paso 9 no decía dónde.
+- La cobertura global no se desglosa por categoría en la 9a: queda para la 9b (`docs/phases/phase-09b.md`, actualizado).
+- (13) Los valores fijados por los tests coinciden con el texto: 83 (todo en éxito), 53 (sin HIBP), 32 (dominio) y cobertura 0,05
+  en el arnés de la API.
+- **Verificación con la pila real (2026-11-28, Docker: PostgreSQL 17 y Redis 7), sobre una copia de la base de desarrollo** (borrada
+  después) y sin Neo4j (`NEO4J_URI` a un puerto cerrado): API + worker arq + `npm run dev` + Edge vía Playwright. Un escaneo nuevo de
+  `example.com` muestra 28/100 con cobertura 32 % (bruto 8,86 sobre 32 alcanzables), `scale_version` `b2fcedbc…`, y contacto,
+  credenciales y social como `not_evaluated` con `normalized: null`. Un score del 2026-11-24 aparece como escala anterior (9/100,
+  sin cobertura, `is_legacy_scale: true`).
+  Cierre: `scripts/check.sh` en verde (1007 tests de backend, 43 saltados; 62 de Vitest; build), integración con PostgreSQL 17
+  (`osint_test`) y Redis 7 reales: 14 en verde y 29 de Neo4j sin ejecutar; `alembic check` sin deriva.
+- *Hallazgo pendiente (anterior a esta revisión):* la lista «Analyzed» del resumen no se refresca al terminar el escaneo: los
+  targets creados por pivote solo aparecen al recargar la página.
 
 ## Anexo A — Detalles de referencia
 

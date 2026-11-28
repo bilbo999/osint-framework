@@ -57,7 +57,8 @@ semillas) → run collectors → findings → correlate → score → graph sync
 ## Tests requeridos (unitarios, integración; sin APIs externas reales)
 - E2E (`@pytest.mark.e2e`): estado `COMPLETED` o `COMPLETED_WITH_WARNINGS` (un collector configurado para
   fallar en el dataset); findings de ≥8 collectors; entidades y relaciones > 0; al menos una `POSSIBLY_SAME_AS`
-  CORRELATED; score 0–100 con contribuciones; informe HTML con banner "DEMO / SYNTHETIC DATA".
+  CORRELATED; `normalized_total` 0–100 con contribuciones, `coverage` en (0, 1] y `scale_version` (ADR-029; el
+  dataset demo decide qué categorías quedan no evaluadas); informe HTML con banner "DEMO / SYNTHETIC DATA".
 - Trazabilidad e2e: cada finding del informe tiene evidencia o `derived_from` resoluble hasta evidencia.
 - Ningún finding INFERRED/CORRELATED aparece en la sección de hechos observados.
 - Dataset: todos los valores pertenecen a rangos reservados; la guarda de red bloquea `example.com:443` real.

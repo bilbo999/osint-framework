@@ -61,6 +61,11 @@ export const en = {
     tab: "Summary",
     exposure: "Exposure score",
     exposureHelp: "How much information about this target is publicly visible (0 = little, 100 = a lot).",
+    coverage: (percent: number) => `Coverage ${percent}%`,
+    coverageHelp:
+      "How much of the full scale could be checked with the sources that answered. The score only measures that part: what could not be checked does not count as zero.",
+    scaleVersion: (version: string) => `Scale version ${version}. Only scores with the same one can be compared.`,
+    legacyScale: "Previous scale, no coverage",
     noScore: "No score yet.",
     confidence: "Average confidence",
     confidenceHelp: "How sure we are about the findings.",
