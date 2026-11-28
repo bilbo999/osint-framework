@@ -409,21 +409,38 @@ Cada categoría debe tener:
 - peso configurable;
 - puntuación;
 - findings que contribuyen;
-- explicación.
+- explicación;
+- máximo alcanzable y estado de cobertura (completa, parcial o no evaluada).
+
+El score se **normaliza** respecto a lo que se pudo medir: una regla solo puede puntuar si algún
+collector que terminó con éxito en la investigación es capaz de descubrir el tipo de dato que
+evalúa. La puntuación bruta (suma de categorías) se divide entre el máximo alcanzable y se expresa
+sobre 100. Siempre se presenta junto a:
+
+- la **cobertura**: qué parte de los 100 puntos del modelo se pudo evaluar;
+- la **versión de la escala**: identifica parámetros, collectors activos y fórmula; dos scores
+  solo son comparables si la comparten.
+
+Una categoría sin nada alcanzable se muestra como **"no evaluada"**, nunca como 0: no medir no es
+lo mismo que no estar expuesto. Si no hay nada alcanzable no se calcula score. Los datos que el
+usuario introdujo no puntúan. El detalle de la fórmula está en `docs/architecture.md` (ADR-008,
+ADR-029, Anexo A.3).
 
 Ejemplo:
 
 ```text
-Exposure Score: 67/100
+Exposure Score: 58/100 · cobertura 83 % · escala 3f9a…
 
-Identity:       14/20
-Contact:        12/15
-Credentials:    18/25
+Identity:       11/20   (alcanzable 18, parcial)
+Contact:        no evaluada
+Credentials:    16/25
 Social:          8/15
 Infrastructure:  7/10
-Historical:      5/10
+Historical:      3/10
 Correlation:     3/5
 ```
+
+(bruta 48; 48 / 83 × 100 ≈ 58)
 
 IMPORTANTE:
 

@@ -76,9 +76,16 @@ El valor del collector es provisional (`provisional_confidence`) y siempre se re
 
 **ADR-008 — Exposure Score.** 7 categorías con `max_points` que suman 100 (validado al cargar).
 Cada regla aporta `points × confidence × provenance_multiplier` en sus `max_occurrences` mejores
-elementos; la categoría satura en `max_points`. Se guarda `Score` (+ `scoring_hash`) y una fila de
-`score_contributions` por aportación ⇒ cada componente es clicable hasta sus findings.
-*Descartado:* modelo ML u opaco (no explicable) y suma sin saturación (una categoría lo domina todo).
+elementos (una vez por exposición, ADR-024); la categoría satura en `max_points` y la suma de las
+categorías es la puntuación **bruta**. La puntuación que se presenta es la **normalizada** respecto
+al máximo alcanzable con los collectors que de verdad funcionaron en la investigación:
+`normalizada = bruta / máximo_alcanzable × 100`, siempre acompañada de la **cobertura**
+(`máximo_alcanzable / 100`) y de la **versión de la escala** (`scale_version`); una categoría sin
+nada alcanzable es "no evaluada", nunca 0 (detalle en ADR-029). Se guarda `Score` (+ `scoring_hash`,
+`scale_version` y la instantánea que lo hace reproducible) y una fila de `score_contributions` por
+aportación ⇒ cada componente es clicable hasta sus findings.
+*Descartado:* modelo ML u opaco (no explicable), suma sin saturación (una categoría lo domina todo) y
+puntuación sobre 100 fijo sin normalizar (confunde "no medido" con "sin exposición").
 
 **ADR-009 — UI, grafo y PDF.** Mantine v8 (accesible, completo, sin Tailwind) + TanStack Query
 (polling de progreso) + React Router + tipos generados con openapi-typescript. Grafo con
@@ -678,6 +685,82 @@ en algunos casos).
   endpoint (cambio de API, fuera de 9a); (c) `crtsh` aportó 55 de 81 findings y hará que el grafo de la 9b necesite límites.
 - El bundle supera 500 kB (aviso de Vite); la 9b añadirá Cytoscape: conviene `React.lazy` por ruta entonces.
 
+### ADR-029 — Revisión 2: Exposure Score normalizado por cobertura (amplía ADR-008; sustituye a ADR-024 (4); amplía ADR-021 (1), (4) y (6))
+**Estado:** aceptado, pendiente de implementar (plan: `docs/phases/revision-02.md`). Decidido el 2026-11-28.
+(1) *Motivo.* Con los collectors incorporados no se puede alcanzar `contact.*` ni `identity.person_name` (ADR-024 (4)). Además, un
+collector que no funcionó (sin clave, timeout…) deja su categoría en 0. Una puntuación sobre 100 fijo confunde "no medido" con "sin
+exposición". Por eso la puntuación que se presenta se normaliza respecto a lo que **se pudo medir** en esa investigación y siempre va
+acompañada de su cobertura y de la versión de la escala.
+(2) *Multiplicadores de procedencia a 1.* `exposure.provenance_multipliers` pasa a 1,0 para las cuatro procedencias en
+`config/scoring.yaml`. El mecanismo se mantiene en el código y en la copia congelada de los golden (0,9 / 0,6 / 0,4), así que
+recuperarlo es solo cuestión de configuración. Las inferencias siguen frenadas por `confidence.provenance_caps` (0,80 / 0,60) y se
+siguen rotulando como inferencia (`is_inference`, regla 3). Los tests que afirman algo sobre los multiplicadores **de la configuración
+real** se desactivan con `pytest.mark.skip(reason="multiplicadores de procedencia a 1 (ADR-029)")`. `min_confidence: 0.20` se mantiene,
+de momento (está pendiente de revisar si baja a 0). "Aportado por el usuario" **no** es una procedencia: es la marca `metadata.origin =
+"user_seed"`, independiente de `ProvenanceKind`. Esos findings no puntúan, sea cual sea su procedencia.
+(3) *Tipos descubribles.* `Collector.data_types` ya declara lo que emite cada collector y `validate_output` rechaza cualquier otro tipo,
+así que un collector no puede emitir un tipo no declarado. Se añade el `ClassVar` opcional `echo_types: frozenset[FindingType] =
+frozenset()` (subconjunto de `data_types`, validado en `metadata()`): son los tipos que ese collector emite **siempre** como eco de la
+entrada. `discoverable_types = data_types − echo_types`. La regla se aplica **por tipo, no por collector**: un tipo que a veces aporta
+algo más que la entrada cuenta como descubrimiento y, en caso de duda, no se declara como eco (cuenta). Collectors incorporados:
+`seed_pivot` declara como eco todos sus tipos, `phone_basics` declara `{phone}` y `url_analysis` declara `{ip_address}` (la IP literal
+de la URL). Un plugin externo que no declare `echo_types` sigue siendo válido: todos sus tipos cuentan.
+(4) *Collectors activos (por investigación).* Un collector está activo en una investigación si **alguno** de sus `collector_runs`
+terminó en `SUCCESS`, en cualquier ejecución y para cualquier target, porque los findings se acumulan entre ejecuciones (Fase 3).
+`SKIPPED` (por ejemplo, HIBP sin clave), `ERROR`, `TIMEOUT`, `RATE_LIMITED` y `CIRCUIT_OPEN` no lo activan. La **correlación** está
+activa si `CorrelationService` terminó al menos una vez sin error en la investigación (existe el evento de auditoría `correlation.run`).
+Los tipos de cada collector salen del registro cargado (incorporados y plugins). Si un collector con runs `SUCCESS` ya no está
+registrado, no aporta tipos: se registra un aviso y lo cubre la regla de unión de (5).
+(5) *Regla alcanzable.* Una regla de findings es alcanzable si algún collector activo tiene un tipo descubrible en sus `finding_types` y,
+cuando la regla tiene filtro `collectors:`, ese collector está en él. Una regla de relaciones (`correlation.*`) es alcanzable si la
+correlación está activa. **Unión:** también es alcanzable toda regla que tenga al menos una contribución en el cálculo. Por
+construcción, ninguna categoría supera su máximo alcanzable y la puntuación normalizada nunca pasa de 100. `metadata_equals` no afecta
+al alcance (es el mejor caso: el collector *puede* producir el dato).
+(6) *Máximo alcanzable, cobertura y estado.* `máx_regla = points × max_occurrences`; `alcanzable_categoría = min(max_points, Σ máx_regla
+de las reglas alcanzables)`; `máximo_alcanzable = Σ categorías`; `coverage = máximo_alcanzable / total_max`; por categoría,
+`coverage = alcanzable / max_points`. Todo se calcula con **aritmética exacta** (`fractions.Fraction(str(x))` a partir de los valores de
+la configuración) y se compara **por igualdad exacta**: `complete` si `alcanzable == max_points`, `not_evaluated` si `== 0` y
+`partial` en otro caso. Solo al guardar se convierte a float. *Consecuencias:* "complete" significa que se puede alcanzar el máximo de la
+categoría, no que se puedan alcanzar todas sus reglas (infraestructura suma 13 en reglas frente a un tope de 10). 19,5 de 20 ya es
+`partial`: el porcentaje lo matiza en la UI.
+(7) *Normalización.* `normalized_total = total / máximo_alcanzable × 100`, donde `total` es la puntuación bruta y conserva su
+significado. Por categoría, `normalized = score / alcanzable` (`None` si `not_evaluated`). **Si `máximo_alcanzable == 0` no se crea
+`Score`** (ya ocurría sin ningún collector con éxito, ADR-021 (1)): se registra `exposure_not_attainable` y la investigación no cambia
+de estado.
+(8) *Fecha de referencia única.* El orquestador y `AnalysisPipeline` toman **un** instante `reference_at` y se lo pasan a
+`ConfidenceService.run` (frescura) y a `ExposureService.run`. Se guarda en el `Score`. Antes cada servicio leía su propio reloj y la
+fecha usada se perdía.
+(9) *Instantánea suficiente.* La confianza de un finding se sobrescribe en cada cálculo y las relaciones pueden retractarse (FK `SET
+NULL`). Por eso cada contribución guarda en `score_contributions.snapshot` (JSON): `confidence`, el `ConfidenceBreakdown` completo, el
+`multiplier`, el tipo de finding o relación, el `normalized_value` y el sujeto de la exposición. `scores.breakdown` añade, por categoría,
+`attainable_max`, `coverage`, `coverage_status` y `normalized`, y por regla, `attainable` y `rule_max`. También añade
+`active_collectors` (nombre → tipos descubribles, ordenados), `correlation_active`, `extra_attainable_rules` (las que solo entran por la
+unión de (5)) y `formula_version`. Con eso cualquier `Score` se explica y se recalcula sin depender del estado actual de la base.
+(10) *Versión de la escala.* `scale_version = sha256` del JSON canónico de `{formula_version, parámetros de scoring, active_collectors,
+correlation_active, extra_attainable_rules}`. *Canónico* significa que el hash se calcula sobre la configuración **ya validada**
+(`ScoringConfig.model_dump(mode="json")`), con todos los números como float (`1` ≡ `1.0`, los booleanos no se tocan) y serializada con
+`json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)`. Los comentarios, los espacios y el orden de las claves del
+YAML no la cambian. Se **excluyen** los textos y lo que no afecta al número: `label`, `description`, `explanation` y la sección
+`severity`. `FORMULA_VERSION = 2` es una constante de `app/scoring/exposure.py` (es la versión del código, no un peso; la 1 es la
+fórmula sin normalizar). `scoring_hash` (bytes del YAML) se mantiene sin cambios y en columna propia. Dos puntuaciones solo son
+comparables si comparten `scale_version`.
+(11) *Persistencia (migración `0008`).* `scores` gana `normalized_total`, `attainable_max`, `coverage`, `scale_version` (String 64) y
+`reference_at`, todas nullable, con checks `normalized_total ∈ [0,100]` y `coverage ∈ [0,1]`. `score_contributions` gana `snapshot`
+(JSON nullable). Los scores anteriores **no se recalculan**: quedan con esas columnas a NULL y la API los marca como escala anterior.
+(12) *Dominio y API.* Nuevo `CoverageStatus(StrEnum)`: `complete | partial | not_evaluated`. `CategoryScore` gana `attainable_max`,
+`coverage`, `coverage_status` y `normalized: float | None`. `ExposureScore` gana `normalized_total`, `attainable_max`, `coverage`,
+`scale_version` y `reference_at`, que solo son `None` en un histórico de antes de esta revisión. Los DTO (`ExposureScoreRead`,
+`CategoryScoreRead`, `ScoreHistoryItem`) los exponen igual, y `ContributionRead` gana `confidence`. Se mantienen `total` (bruta),
+`score` por categoría (bruta saturada) y `Score.confidence` (ADR-021 (4)). Se descartó el centinela `-1`: rompe medias, ordenaciones y
+validaciones `ge=0` y cuesta lo mismo que `None`, porque las categorías viven en el JSON `breakdown` y no necesitan columna.
+(13) *Efecto con la configuración actual.* Con todos los collectors en `SUCCESS` el máximo es **83** (identidad 18/20, sin
+`person_name`; contacto 0/15, no evaluada; el resto completas). Sin clave de HIBP: credenciales no evaluada e histórico 5/10, máximo 53.
+Una investigación de un dominio (sin targets email/username) se normaliza sobre ≈32: identidad 12, infraestructura 10, histórico 5,
+correlación 5. La puntuación expresa la exposición **sobre lo que se pudo medir para ese tipo de objetivo**, y la cobertura lo dice.
+*Descartado:* cobertura calculada a nivel de sistema (un HIBP sin clave contaría las credenciales como medidas y darían 0); margen de
+tolerancia en la comparación (otro umbral arbitrario que habría que configurar y versionar); hash de los bytes del YAML como versión de
+la escala (un comentario la cambiaría).
+
 ## Anexo A — Detalles de referencia
 
 ### A.1 Reglas de provenance (impuestas por `app/domain/finding.py`)
@@ -698,11 +781,17 @@ UI e informes muestran siempre el kind; INFERRED/CORRELATED se rotulan "inferenc
 - `freshness`: `0.5 ** (edad_días / half_life_days[type] | default_half_life_days)`.
 Se guarda `confidence_factors` (JSON) junto al finding para el tooltip "por qué esta confianza".
 
-### A.3 Exposure Score (ADR-008)
-Por categoría y regla: filtrar findings (`finding_types` + `metadata_equals`, confidence ≥
-`min_confidence`) o relaciones (`relationship_types`); ordenar por aportación, tomar
-`max_occurrences`; `categoría = min(max_points, Σ)`; `total = Σ categorías`. Cada aportación →
-`score_contributions(score_id, category, rule_id, finding_id | relationship_id, points, explanation)`.
+### A.3 Exposure Score (ADR-008, ADR-024, ADR-029)
+Por categoría y regla: filtrar findings (`finding_types` + `metadata_equals` + `collectors`, sin
+`user_seed`, confidence ≥ `min_confidence`) o relaciones (`relationship_types`); deduplicar por
+exposición; ordenar por aportación, tomar `max_occurrences`; `categoría = min(max_points, Σ)`;
+`total (bruto) = Σ categorías`. Máximo alcanzable (aritmética exacta): `regla = points ×
+max_occurrences` si es alcanzable; `categoría_alc = min(max_points, Σ reglas alcanzables)`;
+`máximo_alcanzable = Σ categoría_alc`. `normalized_total = total / máximo_alcanzable × 100`;
+`coverage = máximo_alcanzable / total_max`; por categoría `normalized = score / categoría_alc`
+(`None` si `categoría_alc == 0`) y `coverage_status ∈ {complete, partial, not_evaluated}`. Sin nada
+alcanzable no se crea `Score`. Cada aportación → `score_contributions(score_id, category, rule_id,
+finding_id | relationship_id, points, explanation, provenance_kind, snapshot)`.
 
 ### A.4 Entity resolution (ADR-006)
 Blocking: email → local-part; username → minúsculas sin `._-`; persona → inicial + apellido.
