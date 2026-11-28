@@ -23,13 +23,15 @@ export function InvestigationPage() {
   const investigation = useInvestigation(id);
   const progress = useProgress(id);
 
-  // When the run ends, refresh the investigation row: the poll already stopped by itself.
+  // When the run ends, refresh what it changed (the poll already stopped by itself): the investigation
+  // row and its targets, since pivots add new ones during the run.
   const wasRunning = useRef(false);
   useEffect(() => {
     if (progress.isRunning) wasRunning.current = true;
     else if (wasRunning.current) {
       wasRunning.current = false;
       void queryClient.invalidateQueries({ queryKey: ["investigation", id] });
+      void queryClient.invalidateQueries({ queryKey: ["targets", id] });
     }
   }, [progress.isRunning, queryClient, id]);
 

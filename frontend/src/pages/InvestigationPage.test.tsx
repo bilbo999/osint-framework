@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { Route, Routes } from "react-router";
-import { INV_ID, investigation, notEvaluatedCategory, progress, score } from "../test/handlers.ts";
+import { INV_ID, investigation, notEvaluatedCategory, progress, score, target } from "../test/handlers.ts";
 import { server } from "../test/server.ts";
 import { renderApp } from "../test/utils.tsx";
 import { FindingsTab } from "./FindingsTab.tsx";
@@ -57,6 +57,26 @@ describe("progress", () => {
     const settled = calls;
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(calls).toBe(settled); // polling stopped
+  });
+
+  it("lists the targets added by pivots once the run finishes", async () => {
+    let served = false;
+    let finished = false;
+    server.use(
+      // Stays running until the first target list has been served, so that list is the old one.
+      http.get("*/api/v1/investigations/:id/progress", () => {
+        finished = served;
+        return HttpResponse.json(progress({ status: finished ? "completed" : "running" }));
+      }),
+      http.get("*/api/v1/targets", () => {
+        served = true;
+        const pivot = { ...target, id: "66666666-6666-4666-8666-666666666666", type: "ip_address", value: "192.0.2.10" };
+        const items = finished ? [target, pivot] : [target];
+        return HttpResponse.json({ items, total: items.length, limit: 25, offset: 0 });
+      }),
+    );
+    renderInvestigation();
+    expect(await screen.findByText("192.0.2.10")).toBeInTheDocument();
   });
 
   it("shows ✓ / working / waiting per collector", async () => {

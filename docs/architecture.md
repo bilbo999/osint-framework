@@ -812,8 +812,9 @@ sin un DTO aparte, y un score nuevo no puede quedar a medias.
   sin cobertura, `is_legacy_scale: true`).
   Cierre: `scripts/check.sh` en verde (1007 tests de backend, 43 saltados; 62 de Vitest; build), integración con PostgreSQL 17
   (`osint_test`) y Redis 7 reales: 14 en verde y 29 de Neo4j sin ejecutar; `alembic check` sin deriva.
-- *Hallazgo pendiente (anterior a esta revisión):* la lista «Analyzed» del resumen no se refresca al terminar el escaneo: los
-  targets creados por pivote solo aparecen al recargar la página.
+- *Hallazgo de la verificación real* (anterior a esta revisión, corregido): la lista «Analyzed» del resumen no se refrescaba al
+  terminar el escaneo y los targets creados por pivote solo aparecían al recargar. `InvestigationPage` invalida ahora también
+  la consulta de targets.
 
 ## Anexo A — Detalles de referencia
 
