@@ -82,7 +82,12 @@ async def startup(ctx: dict[str, Any]) -> None:
         config=config,
         correlation=CorrelationService(uow_factory, config.settings.entity_resolution),
         confidence=ConfidenceService(uow_factory, config.scoring),
-        exposure=ExposureService(uow_factory, config.scoring, config.scoring_hash),
+        exposure=ExposureService(
+            uow_factory,
+            config.scoring,
+            config.scoring_hash,
+            discoverable=registry.discoverable_types(),
+        ),
         # Admin overrides (enable/timeout/rate limit) and API keys saved from the UI, read at the
         # start of every run so a change applies without restarting the worker.
         runtime=CollectorAdminService(

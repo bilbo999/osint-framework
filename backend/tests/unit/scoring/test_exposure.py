@@ -15,8 +15,13 @@ from app.domain import EntityType, Finding, FindingType, ProvenanceKind, Relatio
 from app.domain.records import Relationship
 from app.domain.score import CategoryScore, ExposureScore
 from app.scoring.exposure import ExposureCalculator, json_equal
-from tests.conftest import FIXED_NOW
-from tests.unit.scoring.builders import golden_config, load_cases, make_finding, make_relationship
+from tests.unit.scoring.builders import (
+    golden_config,
+    load_cases,
+    make_finding,
+    make_relationship,
+    score_of,
+)
 
 FT = FindingType
 HASH = "a" * 64
@@ -38,9 +43,7 @@ def compute(
     relationships: list[Relationship] | None = None,
     inv: UUID | None = None,
 ) -> ExposureScore:
-    return ExposureCalculator(cfg, 7).compute(
-        inv or uuid4(), findings, relationships or [], HASH, FIXED_NOW
-    )
+    return score_of(ExposureCalculator(cfg, 7), inv or uuid4(), findings, relationships or [])
 
 
 def category(score: ExposureScore, name: str) -> CategoryScore:
@@ -303,8 +306,11 @@ def test_editing_a_weight_in_a_copy_of_the_yaml_changes_the_total(tmp_path: Path
 
     def total(directory: Path) -> tuple[float, str]:
         app = load_config(directory)
-        score = ExposureCalculator(app.scoring.exposure, app.scoring.version).compute(
-            inv, findings, [], app.scoring_hash, FIXED_NOW
+        score = score_of(
+            ExposureCalculator(app.scoring.exposure, app.scoring.version),
+            inv,
+            findings,
+            scoring_hash=app.scoring_hash,
         )
         return score.total, app.scoring_hash
 
@@ -327,8 +333,8 @@ def test_editing_a_weight_in_a_copy_of_the_yaml_changes_the_total(tmp_path: Path
 def test_the_real_config_scores_the_documented_example(app_config) -> None:  # type: ignore[no-untyped-def]
     inv = uuid4()
     findings = [make_finding(inv, FT.EMAIL, "a@example.com", confidence=1.0)]
-    score = ExposureCalculator(app_config.scoring.exposure, app_config.scoring.version).compute(
-        inv, findings, [], app_config.scoring_hash, FIXED_NOW
+    score = score_of(
+        ExposureCalculator(app_config.scoring.exposure, app_config.scoring.version), inv, findings
     )
     assert score.total == pytest.approx(4.0)  # contact.email: 4 points x 1.0 x 1.0
 
@@ -461,8 +467,8 @@ def test_the_real_config_only_scores_the_domain_registrant_as_organization(app_c
     ).model_copy(update={"collector": "rdap_ip"})
 
     calc = ExposureCalculator(app_config.scoring.exposure, app_config.scoring.version)
-    both = calc.compute(inv, [registrant, network_owner], [], app_config.scoring_hash, FIXED_NOW)
-    only_network = calc.compute(inv, [network_owner], [], app_config.scoring_hash, FIXED_NOW)
+    both = score_of(calc, inv, [registrant, network_owner])
+    only_network = score_of(calc, inv, [network_owner])
 
     assert both.total == pytest.approx(4.0)
     assert only_network.total == 0.0
@@ -495,3 +501,21 @@ def test_a_category_is_synthetic_only_when_its_own_data_is(cfg: ExposureConfig) 
     assert category(score, "social").is_synthetic is True
     assert category(score, "infrastructure").is_synthetic is False
     assert score.is_synthetic is True
+
+
+def test_the_real_config_does_not_discount_by_provenance(app_config) -> None:  # type: ignore[no-untyped-def]
+    """ADR-029 (2): the multipliers are 1.0; an inference is still capped by its confidence
+    (provenance_caps) and labelled as an inference, but its points are not cut a second time."""
+    exposure = app_config.scoring.exposure
+    assert set(exposure.provenance_multipliers.values()) == {1.0}
+    inv = uuid4()
+    a = make_finding(inv, FT.EMAIL, "jroe@example.com")
+    rel = make_relationship(inv, [a.id], confidence=0.5)
+
+    score = score_of(ExposureCalculator(exposure, app_config.scoring.version), inv, [a], [rel])
+
+    (linked,) = category(score, "correlation").contributions
+    assert linked.points == pytest.approx(1 * 0.5)  # points x confidence x 1.0
+    assert linked.is_inference is True
+    assert linked.snapshot is not None
+    assert linked.snapshot.multiplier == 1.0

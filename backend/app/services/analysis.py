@@ -10,6 +10,8 @@ and the Exposure Score is skipped when the confidence step failed, since it read
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime
 from uuid import UUID
 
 import structlog
@@ -21,16 +23,22 @@ from app.services.correlation import CorrelationRunner
 log = structlog.get_logger(__name__)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 class AnalysisPipeline:
     def __init__(
         self,
         correlation: CorrelationRunner,
         confidence: ConfidenceRunner,
         exposure: ExposureRunner,
+        clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._correlation = correlation
         self._confidence = confidence
         self._exposure = exposure
+        self._clock = clock
 
     async def run(self, investigation_id: UUID) -> bool:
         """Re-derive everything; returns whether every step finished."""
@@ -41,15 +49,16 @@ class AnalysisPipeline:
         except Exception as exc:
             log.error("correlation_failed", error=type(exc).__name__)
             return False
+        reference_at = self._clock()  # ONE instant for freshness and the score (ADR-029 (8))
         try:
-            await self._confidence.run(investigation_id)
+            await self._confidence.run(investigation_id, reference_at)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.error("confidence_failed", error=type(exc).__name__)
             return False
         try:
-            await self._exposure.run(investigation_id)
+            await self._exposure.run(investigation_id, reference_at)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

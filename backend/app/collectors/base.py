@@ -18,10 +18,18 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, ClassVar
+from typing import Annotated, ClassVar, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SecretStr,
+    StringConstraints,
+    model_validator,
+)
 
 from app.collectors.dns import DnsResolver
 from app.collectors.errors import CollectorContractError
@@ -52,6 +60,21 @@ class CollectorMetadata(BaseModel):
     api_key_env: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]+$")] | None
     rate_limit: RateLimit
     data_types: frozenset[FindingType] = Field(min_length=1)
+    #: Types this collector ALWAYS emits as an echo of its input (ADR-029 (3)); a subset of
+    #: `data_types`. When in doubt a type is not an echo: it then counts as a discovery.
+    echo_types: frozenset[FindingType] = frozenset()
+
+    @model_validator(mode="after")
+    def _echo_within_data(self) -> Self:
+        if extra := self.echo_types - self.data_types:
+            raise ValueError(f"echo_types not in data_types: {sorted(t.value for t in extra)}")
+        return self
+
+    @property
+    def discoverable_types(self) -> frozenset[FindingType]:
+        """What this collector can DISCOVER (beyond restating its input): it sets which exposure
+        rules an investigation can reach when the collector succeeds (ADR-029 (5))."""
+        return self.data_types - self.echo_types
 
     def source_names(self) -> frozenset[str]:
         return frozenset({self.source.name, *(s.name for s in self.additional_sources)})
@@ -96,6 +119,8 @@ class Collector(ABC):
     api_key_env: ClassVar[str | None] = None
     rate_limit: ClassVar[RateLimit]
     data_types: ClassVar[frozenset[FindingType]]
+    #: Optional: types always emitted as an echo of the input (subset of data_types, ADR-029 (3)).
+    echo_types: ClassVar[frozenset[FindingType]] = frozenset()
 
     def __init__(
         self,
@@ -139,6 +164,7 @@ class Collector(ABC):
                 api_key_env=cls.api_key_env,
                 rate_limit=cls.rate_limit,
                 data_types=cls.data_types,
+                echo_types=cls.echo_types,
             )
         except ValueError as exc:
             raise CollectorContractError(f"{cls.__qualname__}: invalid metadata: {exc}") from exc

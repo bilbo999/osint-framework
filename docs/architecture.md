@@ -686,7 +686,8 @@ en algunos casos).
 - El bundle supera 500 kB (aviso de Vite); la 9b añadirá Cytoscape: conviene `React.lazy` por ruta entonces.
 
 ### ADR-029 — Revisión 2: Exposure Score normalizado por cobertura (amplía ADR-008; sustituye a ADR-024 (4); amplía ADR-021 (1), (4) y (6))
-**Estado:** aceptado, pendiente de implementar (plan: `docs/phases/revision-02.md`). Decidido el 2026-11-28.
+**Estado:** aceptado; lote 1 (backend) implementado el 2026-11-28, lote 2 (frontend y documentación) pendiente
+(plan: `docs/phases/revision-02.md`; desviaciones al final del ADR). Decidido el 2026-11-28.
 (1) *Motivo.* Con los collectors incorporados no se puede alcanzar `contact.*` ni `identity.person_name` (ADR-024 (4)). Además, un
 collector que no funcionó (sin clave, timeout…) deja su categoría en 0. Una puntuación sobre 100 fijo confunde "no medido" con "sin
 exposición". Por eso la puntuación que se presenta se normaliza respecto a lo que **se pudo medir** en esa investigación y siempre va
@@ -760,6 +761,40 @@ correlación 5. La puntuación expresa la exposición **sobre lo que se pudo med
 *Descartado:* cobertura calculada a nivel de sistema (un HIBP sin clave contaría las credenciales como medidas y darían 0); margen de
 tolerancia en la comparación (otro umbral arbitrario que habría que configurar y versionar); hash de los bytes del YAML como versión de
 la escala (un comentario la cambiaría).
+(14) *Decisión del paso 6 (histórico en el dominio).* En `CategoryScore` son opcionales `attainable_max`, `coverage`,
+`coverage_status` y `normalized`, y solo pueden faltar todos a la vez (categoría "legacy"). `ExposureScore` valida que, si
+`scale_version is None`, faltan todos sus campos de ADR-029 y todas sus categorías son legacy; y que, si no, están todos y ninguna
+categoría es legacy. `normalized is None` ⇔ `not_evaluated` se valida en cada categoría. Así el histórico se lee con el mismo tipo,
+sin un DTO aparte, y un score nuevo no puede quedar a medias.
+*Desviaciones del lote 1 (backend)* (⚠ = contradice el texto anterior):
+- ⚠ (3) **`url_analysis` no declara `echo_types`.** Solo la IP de una URL con IP literal es eco (lleva `origin = user_seed`); con un
+  nombre de host, `url_analysis` resuelve A/AAAA y emite IPs `OBSERVED` descubiertas. Por la propia regla de (3) ("un tipo que a veces
+  aporta algo más que la entrada cuenta"), `ip_address` cuenta. No cambia el 83 (dns_records ya alcanza la regla); sí permite medir
+  `infrastructure.ip_address` en una investigación de solo URL.
+- (5) Para que "nunca pasa de 100" sea cierto por construcción, `exposure.provenance_multipliers` se valida ahora en [0, 1] (con un
+  multiplicador > 1 una regla superaría `points × max_occurrences`). Además, `normalized` y `normalized_total` se acotan a 1 y 100
+  solo para absorber el redondeo de float.
+- (6)–(9) El dominio gana dos modelos para llevar al `breakdown` lo que pide (9): `CategoryScore.rules: list[RuleCoverage]`
+  (`rule_id`, `attainable`, `rule_max`) y `ExposureScore.scale_basis: ScaleBasis` (`formula_version`, `active_collectors`,
+  `correlation_active`, `extra_attainable_rules`), que el mapper vuelca en la raíz del JSON. `records.Score` (historial) gana las
+  cinco columnas nullable de `scores`. La instantánea guarda `subject` como `tipo:valor` (relation hint), `target:<uuid>` o
+  `<entidad> -> <entidad>` (relaciones), y `breakdown` es `None` si no había desglose guardado.
+- (4) `CORRELATION_RUN_ACTION` se define en `app/domain/records.py` (scoring no puede importar de services) y
+  `app.services.correlation` lo reexporta. `Capabilities` vive en `app/scoring/attainable.py` (evita un import circular) y
+  `app.scoring.exposure` lo reexporta. `ExposureService` recibe `discoverable` como argumento con nombre obligatorio.
+- (10) `ExposureCalculator` gana `scale_params` (los parámetros canónicos del `ScoringConfig` completo, que pasa el servicio); si se
+  construye solo con un `ExposureConfig` (tests), se usa solo la sección `exposure`. `compute` gana además `breakdowns` (desglose de
+  confianza por finding, para la instantánea). El `version:` de `scoring.yaml` es un número y entra en el hash; los collectors
+  activos sin tipos descubribles (`seed_pivot: []`) también, tal como dice (9).
+- (8) `ConfidenceService` crea un calculador por ejecución con el instante fijado: la frescura usa un único instante también cuando no
+  llega `reference_at` (antes se leía el reloj en cada finding). `AnalysisPipeline` gana un `clock` (por defecto, UTC actual).
+- (2) Ningún test con la configuración real afirmaba el efecto de los multiplicadores (todos usaban OBSERVED o la copia golden), así que
+  no hubo que desactivar ninguno. Se añade un test que fija los multiplicadores reales a 1,0.
+- (13) Medido con la configuración real: una investigación de dominio (sus collectors y los de las IPs a las que pivota) se normaliza
+  sobre **32** exactos. Con el arnés de la API (un collector que solo emite `domain`, más la correlación) la cobertura es 0,05.
+- Verificación: `scripts/check.sh` en verde (1007 tests de backend, 43 saltados; 60 de Vitest; build). Integración con PostgreSQL 17
+  real (`osint_test`): 9 en verde, con `downgrade 0007` / `upgrade` / `alembic check` sin deriva. No se ejecutaron los de Neo4j ni los
+  de Redis (no cambian en esta revisión).
 
 ## Anexo A — Detalles de referencia
 

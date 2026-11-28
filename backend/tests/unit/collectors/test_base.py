@@ -173,3 +173,30 @@ async def test_validate_output_requires_derived_from_to_point_at_the_same_output
     dangling = derived.model_copy(update={"derived_from": [uuid4()]})
     with pytest.raises(CollectorContractError, match="derived_from"):
         collector.validate_output(domain_target, [parent, dangling])
+
+
+# ------------------------------------------------------------------ echo types (ADR-029 (3))
+def test_echo_types_default_to_empty_so_every_type_is_discoverable() -> None:
+    meta = EchoCollector.metadata()
+    assert meta.echo_types == frozenset()
+    assert meta.discoverable_types == meta.data_types
+
+
+def test_echo_types_must_be_declared_data_types() -> None:
+    class BadEcho(EchoCollector):
+        name: ClassVar[str] = "bad_echo"
+        echo_types: ClassVar[frozenset[FindingType]] = frozenset({FindingType.EMAIL})
+
+    with pytest.raises(CollectorContractError, match="echo_types"):
+        BadEcho.metadata()
+
+
+def test_discoverable_types_leave_the_echoes_out() -> None:
+    class Partial(EchoCollector):
+        name: ClassVar[str] = "partial_echo"
+        data_types: ClassVar[frozenset[FindingType]] = frozenset(
+            {FindingType.DOMAIN, FindingType.SUBDOMAIN}
+        )
+        echo_types: ClassVar[frozenset[FindingType]] = frozenset({FindingType.DOMAIN})
+
+    assert Partial.metadata().discoverable_types == {FindingType.SUBDOMAIN}

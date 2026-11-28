@@ -62,7 +62,9 @@ confidence:
 # ------------------------------------------------------------------------- exposure score
 # contribution = points * finding.confidence * provenance_multiplier
 # category_score = min(max_points, sum of the top `max_occurrences` contributions per rule)
-# total = sum(category_score)   (max_points of the 7 categories must sum to total_max)
+# total = sum(category_score)   (raw; max_points of the 7 categories must sum to total_max)
+# normalized_total = total / attainable_max * 100   (ADR-029: attainable_max only counts the rules
+#   the collectors that succeeded in THAT investigation can reach; it comes with its coverage)
 #
 # "Same exposure" (ADR-024): inside a rule, findings with the same type, normalized value and
 # subject count ONCE (the best contribution), however many collectors or runs reported them.
@@ -73,17 +75,19 @@ confidence:
 #
 # Reserved rules: with the built-in collectors NOTHING can reach identity.person_name,
 # contact.email and contact.phone (only seed_pivot / phone_basics emit those types and they
-# echo the user's input). They are kept for future collectors that DISCOVER them (public
-# directories, people search APIs with a legitimate license, ...). Until then the Contact
-# category (15 pts) and 6 identity points are not attainable: the real maximum is below 100.
+# echo the user's input: `echo_types`). They are kept for future collectors that DISCOVER them
+# (public directories, people search APIs with a legitimate license, ...). They do not lower the
+# scale: they lower the coverage, and Contact shows up as "not evaluated", never as 0 (ADR-029).
 exposure:
   total_max: 100
   min_confidence: 0.20              # findings below this confidence never contribute
+  # 1.0 for every kind (ADR-029 (2)): inferences are already held back by
+  # confidence.provenance_caps and are always labelled as inferences. The mechanism stays.
   provenance_multipliers:
     OBSERVED: 1.0
-    DERIVED: 0.9
-    CORRELATED: 0.6
-    INFERRED: 0.4
+    DERIVED: 1.0
+    CORRELATED: 1.0
+    INFERRED: 1.0
   categories:
     identity:
       label: Identity Exposure

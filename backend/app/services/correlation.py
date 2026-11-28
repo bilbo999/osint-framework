@@ -27,7 +27,13 @@ from app.domain import entity as dom
 from app.domain.enums import InvestigationStatus, RelationType
 from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.finding import Finding
-from app.domain.records import AuditEvent, Entity, OutboxEvent, Relationship
+from app.domain.records import (
+    CORRELATION_RUN_ACTION,
+    AuditEvent,
+    Entity,
+    OutboxEvent,
+    Relationship,
+)
 from app.repositories.outbox import (
     OP_DELETE_ENTITY,
     OP_DELETE_RELATIONSHIP,
@@ -40,7 +46,7 @@ from app.scoring.confidence import CONFIDENCE_FACTORS_KEY
 
 log = structlog.get_logger(__name__)
 
-CORRELATION_RUN_ACTION = "correlation.run"
+
 __all__ = [
     "CORRELATION_RUN_ACTION",
     "OP_DELETE_ENTITY",

@@ -56,6 +56,8 @@ class SeedPivotCollector(Collector):
             FindingType.DOMAIN,
         }
     )
+    #: Everything it emits restates what the user typed (ADR-029 (3)).
+    echo_types: ClassVar[frozenset[FindingType]] = data_types
 
     async def collect(self, target: Target) -> list[Finding]:
         seeds = target.seeds

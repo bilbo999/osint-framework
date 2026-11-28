@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import ClassVar
 from uuid import UUID
 
@@ -25,6 +25,7 @@ from app.collectors.resilience import (
 from app.core.config import AppConfig
 from app.db.uow import UnitOfWork
 from app.domain import (
+    CollectorRunStatus,
     EntityType,
     EvidenceKind,
     Finding,
@@ -39,12 +40,14 @@ from app.domain import (
     Target,
     TargetType,
 )
+from app.domain.enums import CoverageStatus
 from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.finding import USER_SEED_ORIGIN
-from app.domain.score import ExposureScore
+from app.domain.records import AuditEvent, CollectorRun
 from app.schemas.investigation import TargetCreate
 from app.scoring.confidence import CONFIDENCE_RUN_ACTION, ConfidenceService, ConfidenceSummary
 from app.scoring.exposure import EXPOSURE_RUN_ACTION, ExposureService
+from app.services.analysis import AnalysisPipeline
 from app.services.correlation import CORRELATION_RUN_ACTION, CorrelationService
 from app.services.investigations import InvestigationService
 from app.services.orchestrator import InvestigationOrchestrator
@@ -152,9 +155,11 @@ class Spy:
         self.name = name
         self.calls = calls
         self.fail = fail
+        self.reference_at: list[datetime | None] = []
 
-    async def run(self, investigation_id: UUID) -> object:
+    async def run(self, investigation_id: UUID, reference_at: datetime | None = None) -> object:
         self.calls.append(self.name)
+        self.reference_at.append(reference_at)
         if self.fail:
             raise RuntimeError("boom")
         return object()
@@ -187,6 +192,7 @@ class Pipeline:
         for cls in specs:
             registry.register(cls)
         config = execution_config(app_config)
+        self.discoverable = registry.discoverable_types()
         self.uow_factory = uow_factory
         self.service = investigation_service
         self.app_config = app_config
@@ -206,7 +212,13 @@ class Pipeline:
             confidence=confidence  # type: ignore[arg-type]
             or ConfidenceService(uow_factory, app_config.scoring, clock=lambda: FIXED_NOW),
             exposure=exposure  # type: ignore[arg-type]
-            or ExposureService(uow_factory, app_config.scoring, app_config.scoring_hash, Clock()),
+            or ExposureService(
+                uow_factory,
+                app_config.scoring,
+                app_config.scoring_hash,
+                Clock(),
+                discoverable=self.discoverable,
+            ),
         )
 
     async def new_investigation(self) -> UUID:
@@ -259,6 +271,14 @@ async def test_run_leaves_a_score_with_contributions_linked_to_real_findings(
         assert sum(c.points for c in cat.contributions) == pytest.approx(cat.raw_points)
     assert score.total == pytest.approx(sum(c.score for c in score.categories))
     assert 0 <= score.total <= 100
+    # ADR-029: normalized over what the three scripted collectors + the correlation can reach
+    assert score.scale_version is not None
+    assert score.attainable_max is not None
+    assert score.normalized_total == pytest.approx(score.total / score.attainable_max * 100)
+    assert score.normalized_total is not None
+    assert 0 <= score.normalized_total <= 100
+    assert all(c.snapshot is not None for c in score.contributions)
+    assert score.reference_at == FIXED_NOW  # the orchestrator's single instant
 
 
 async def test_user_seed_findings_do_not_score(pipeline: Pipeline) -> None:
@@ -431,6 +451,7 @@ async def test_every_calculation_adds_a_score_and_the_ui_reads_the_latest(
         app_config.scoring,
         app_config.scoring_hash,
         lambda: FIXED_NOW + timedelta(hours=1),  # later than the pipeline's own run
+        discoverable=pipeline.discoverable,
     )
 
     await again.run(inv)  # same stored findings, same scoring.yaml
@@ -462,6 +483,8 @@ async def test_n_runs_give_the_same_exposure(pipeline: Pipeline) -> None:
     inv = await pipeline.new_investigation()
 
     totals: list[float] = []
+    normalized: list[float | None] = []
+    versions: set[str | None] = set()
     contributions: list[int] = []
     finding_counts: list[int] = []
     for _ in range(3):
@@ -471,11 +494,18 @@ async def test_n_runs_give_the_same_exposure(pipeline: Pipeline) -> None:
             finding_counts.append(len(await uow.findings.list_all(inv)))
         assert score is not None
         totals.append(score.total)
+        normalized.append(score.normalized_total)
+        versions.add(score.scale_version)
         contributions.append(len(score.contributions))
 
     assert finding_counts[0] < finding_counts[1] < finding_counts[2]  # the data does accumulate
     assert totals[1] == pytest.approx(totals[0])
     assert totals[2] == pytest.approx(totals[0])
+    assert normalized[0] is not None
+    assert normalized[1] == pytest.approx(normalized[0])
+    assert normalized[2] == pytest.approx(normalized[0])
+    assert len(versions) == 1  # same scale every time (ADR-029 (10))
+    assert None not in versions
     assert contributions[0] == contributions[1] == contributions[2]
 
 
@@ -496,24 +526,258 @@ async def test_no_successful_collector_means_no_score(
         assert await uow.scores.latest(inv) is None
 
 
-async def test_scoring_without_findings_gives_zero(
+async def _record_runs(
+    uow_factory: Callable[[], UnitOfWork],
+    investigation_id: UUID,
+    runs: list[tuple[str, CollectorRunStatus, timedelta]],
+) -> None:
+    """Store collector runs (name, status, age) for the only target of the investigation."""
+    async with uow_factory() as uow:
+        (target,) = await uow.targets.list_by_investigation(investigation_id)
+        for name, status, age in runs:
+            await uow.collector_runs.add(
+                CollectorRun(
+                    investigation_id=investigation_id,
+                    target_id=target.id,
+                    collector=name,
+                    status=status,
+                    attempts=1,
+                    duration_seconds=0.1,
+                    findings_count=0,
+                    created_at=FIXED_NOW - age,
+                )
+            )
+        await uow.commit()
+
+
+async def _domain_case(service: InvestigationService) -> UUID:
+    inv = await service.create("case", None)
+    await service.add_target(inv.id, TargetCreate(type=TargetType.DOMAIN, value="example.com"))
+    return inv.id
+
+
+def _exposure(app_config: AppConfig, uow_factory: Callable[[], UnitOfWork]) -> ExposureService:
+    return ExposureService(
+        uow_factory,
+        app_config.scoring,
+        app_config.scoring_hash,
+        lambda: FIXED_NOW,
+        discoverable={
+            "dns_like": frozenset({FindingType.SUBDOMAIN, FindingType.IP_ADDRESS}),
+            "hibp_like": frozenset({FindingType.BREACH_EXPOSURE}),
+            "seed_like": frozenset(),  # only echoes the input (like seed_pivot)
+        },
+    )
+
+
+async def test_scoring_without_findings_gives_zero_over_what_was_measured(
     app_config: AppConfig,
     uow_factory: Callable[[], UnitOfWork],
     investigation_service: InvestigationService,
 ) -> None:
-    inv = await investigation_service.create("empty", None)
+    """A collector that succeeded and found nothing: a measured 0, with its coverage."""
+    inv = await _domain_case(investigation_service)
+    await _record_runs(uow_factory, inv, [("dns_like", CollectorRunStatus.SUCCESS, timedelta())])
     confidence = ConfidenceService(uow_factory, app_config.scoring, clock=lambda: FIXED_NOW)
-    exposure = ExposureService(
-        uow_factory, app_config.scoring, app_config.scoring_hash, lambda: FIXED_NOW
-    )
 
-    summary = await confidence.run(inv.id)
-    score: ExposureScore = await exposure.run(inv.id)
+    summary = await confidence.run(inv)
+    score = await _exposure(app_config, uow_factory).run(inv)
 
     assert summary == ConfidenceSummary(0, 0, 0)
+    assert score is not None
     assert score.total == 0
+    assert score.normalized_total == 0
+    assert score.attainable_max == pytest.approx(5 + 3)  # 10 subdomains x 0.5 + 3 IPs x 1
     assert score.contributions == []
     assert all(not c.capped for c in score.categories)
+
+
+async def test_nothing_measured_means_no_score(
+    app_config: AppConfig,
+    uow_factory: Callable[[], UnitOfWork],
+    investigation_service: InvestigationService,
+) -> None:
+    """Only an echo collector succeeded (like seed_pivot) and SKIPPED does not count: there is
+    nothing to normalize over, so no Score, no audit event, and the status is left alone."""
+    inv = await _domain_case(investigation_service)
+    await _record_runs(
+        uow_factory,
+        inv,
+        [
+            ("seed_like", CollectorRunStatus.SUCCESS, timedelta()),
+            ("hibp_like", CollectorRunStatus.SKIPPED, timedelta()),
+        ],
+    )
+    async with uow_factory() as uow:
+        before = await uow.investigations.get(inv)
+
+    with capture_logs() as logs:
+        score = await _exposure(app_config, uow_factory).run(inv)
+
+    assert score is None
+    assert any(e["event"] == "exposure_not_attainable" for e in logs)
+    async with uow_factory() as uow:
+        assert await uow.scores.latest(inv) is None
+        assert await uow.audit.latest_by_action(inv, EXPOSURE_RUN_ACTION) is None
+        after = await uow.investigations.get(inv)
+    assert before is not None
+    assert after is not None
+    assert after.status is before.status
+
+
+async def test_an_old_success_keeps_a_collector_active_and_skipped_never_activates(
+    app_config: AppConfig,
+    uow_factory: Callable[[], UnitOfWork],
+    investigation_service: InvestigationService,
+) -> None:
+    inv = await _domain_case(investigation_service)
+    await _record_runs(
+        uow_factory,
+        inv,
+        [
+            ("dns_like", CollectorRunStatus.SUCCESS, timedelta(days=30)),
+            ("dns_like", CollectorRunStatus.ERROR, timedelta()),  # the latest run failed
+            ("hibp_like", CollectorRunStatus.SKIPPED, timedelta()),
+            ("hibp_like", CollectorRunStatus.TIMEOUT, timedelta(days=1)),
+        ],
+    )
+    service = _exposure(app_config, uow_factory)
+
+    async with uow_factory() as uow:
+        caps = await service.capabilities(uow, inv)
+        assert await uow.collector_runs.successful_collectors(inv) == {"dns_like"}
+    score = await service.run(inv)
+
+    assert set(caps.active) == {"dns_like"}
+    assert caps.correlation_active is False
+    assert score is not None
+    by_name = {c.name: c for c in score.categories}
+    assert by_name["credential"].coverage_status is CoverageStatus.NOT_EVALUATED
+    assert by_name["credential"].normalized is None  # not evaluated is never 0
+    # no correlation finished in this investigation: its category is not evaluated either
+    assert by_name["correlation"].coverage_status is CoverageStatus.NOT_EVALUATED
+    assert by_name["infrastructure"].coverage_status is CoverageStatus.PARTIAL
+
+
+async def test_the_correlation_counts_once_it_has_finished(
+    app_config: AppConfig,
+    uow_factory: Callable[[], UnitOfWork],
+    investigation_service: InvestigationService,
+) -> None:
+    inv = await _domain_case(investigation_service)
+    await _record_runs(uow_factory, inv, [("dns_like", CollectorRunStatus.SUCCESS, timedelta())])
+    async with uow_factory() as uow:
+        await uow.audit.add(
+            AuditEvent(
+                investigation_id=inv,
+                action=CORRELATION_RUN_ACTION,
+                entity_type="investigation",
+                entity_id=inv,
+                created_at=FIXED_NOW,
+            )
+        )
+        await uow.commit()
+
+    score = await _exposure(app_config, uow_factory).run(inv)
+
+    assert score is not None
+    correlation = next(c for c in score.categories if c.name == "correlation")
+    assert correlation.coverage_status is CoverageStatus.COMPLETE
+    assert correlation.normalized == 0
+
+
+async def test_a_collector_no_longer_registered_only_warns(
+    app_config: AppConfig,
+    uow_factory: Callable[[], UnitOfWork],
+    investigation_service: InvestigationService,
+) -> None:
+    inv = await _domain_case(investigation_service)
+    await _record_runs(
+        uow_factory,
+        inv,
+        [
+            ("dns_like", CollectorRunStatus.SUCCESS, timedelta()),
+            ("uninstalled_plugin", CollectorRunStatus.SUCCESS, timedelta()),
+        ],
+    )
+
+    with capture_logs() as logs:
+        score = await _exposure(app_config, uow_factory).run(inv)
+
+    assert score is not None
+    warnings = [e for e in logs if e["event"] == "exposure_unregistered_collectors"]
+    assert [w["collectors"] for w in warnings] == [["uninstalled_plugin"]]
+    assert warnings[0]["log_level"] == "warning"
+    assert score.scale_basis is not None
+    assert set(score.scale_basis.active_collectors) == {"dns_like"}
+
+
+async def test_confidence_and_exposure_share_one_reference_instant(
+    app_config: AppConfig,
+    uow_factory: Callable[[], UnitOfWork],
+    investigation_service: InvestigationService,
+    persister: FindingPersister,
+) -> None:
+    calls: list[str] = []
+    confidence, exposure = Spy("confidence", calls), Spy("exposure", calls)
+    pipe = Pipeline(
+        app_config,
+        uow_factory,
+        investigation_service,
+        persister,
+        collectors(),
+        confidence=confidence,
+        exposure=exposure,
+    )
+    inv = await pipe.new_investigation()
+
+    await pipe.orchestrator.run(inv)
+    instants = iter([FIXED_NOW + timedelta(minutes=m) for m in range(5)])
+    analysis = AnalysisPipeline(
+        Spy("correlation", calls),  # type: ignore[arg-type]
+        confidence,  # type: ignore[arg-type]
+        exposure,  # type: ignore[arg-type]
+        clock=lambda: next(instants),
+    )
+    assert await analysis.run(inv) is True
+
+    # the orchestrator's clock is FIXED_NOW; the pipeline read its clock ONCE for both steps
+    assert confidence.reference_at == [FIXED_NOW, FIXED_NOW]
+    assert exposure.reference_at == [FIXED_NOW, FIXED_NOW]
+
+
+async def test_the_reference_instant_drives_freshness_and_is_stored(
+    pipeline: Pipeline, app_config: AppConfig
+) -> None:
+    """With a reference a year later, freshness decays and the score keeps that instant."""
+    inv = await pipeline.new_investigation()
+    await pipeline.orchestrator.run(inv)
+    later = FIXED_NOW + timedelta(days=365)
+    confidence = ConfidenceService(
+        pipeline.uow_factory, app_config.scoring, clock=lambda: FIXED_NOW
+    )
+    exposure = ExposureService(
+        pipeline.uow_factory,
+        app_config.scoring,
+        app_config.scoring_hash,
+        lambda: FIXED_NOW + timedelta(hours=1),  # computed after the pipeline's own score
+        discoverable=pipeline.discoverable,
+    )
+
+    await confidence.run(inv, later)
+    score = await exposure.run(inv, later)
+
+    async with pipeline.uow_factory() as uow:
+        scoring = await uow.findings.list_scoring(inv)
+        stored = await uow.scores.latest_exposure(inv)
+    assert all(s.breakdown and s.breakdown.factors["freshness"] < 1 for s in scoring.values())
+    assert score is not None
+    assert stored is not None
+    assert stored.id == score.id
+    assert stored.reference_at == later
+    assert stored.computed_at == FIXED_NOW + timedelta(hours=1)  # not the reference instant
+    snapshots = [c.snapshot for c in stored.contributions]
+    assert all(s is not None and s.breakdown is not None for s in snapshots)
 
 
 async def test_services_reject_unknown_and_closed_investigations(
@@ -522,7 +786,9 @@ async def test_services_reject_unknown_and_closed_investigations(
     investigation_service: InvestigationService,
 ) -> None:
     confidence = ConfidenceService(uow_factory, app_config.scoring)
-    exposure = ExposureService(uow_factory, app_config.scoring, app_config.scoring_hash)
+    exposure = ExposureService(
+        uow_factory, app_config.scoring, app_config.scoring_hash, discoverable={"x": frozenset()}
+    )
     inv = await investigation_service.create("to close", None)
     await investigation_service.close(inv.id)
 

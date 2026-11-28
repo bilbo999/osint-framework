@@ -14,8 +14,10 @@ import pytest
 from alembic.config import Config
 
 from alembic import command
+from app.collectors.registry import create_registry
 from app.collectors.resilience import CollectorOutcome
 from app.core.config import AppConfig
+from app.core.settings import REPO_ROOT
 from app.db.session import create_engine, create_session_factory
 from app.db.uow import UnitOfWork
 from app.domain import FindingType, Severity, TargetType
@@ -101,14 +103,29 @@ async def test_confidence_and_exposure_are_stored_on_postgres(app_config: AppCon
             uow_factory, app_config.scoring, clock=lambda: FIXED_NOW
         ).run(inv.id)
         score = await ExposureService(
-            uow_factory, app_config.scoring, app_config.scoring_hash, lambda: FIXED_NOW
+            uow_factory,
+            app_config.scoring,
+            app_config.scoring_hash,
+            lambda: FIXED_NOW,
+            discoverable=create_registry(app_config.collectors, REPO_ROOT).discoverable_types(),
         ).run(inv.id)
 
         assert summary.findings == 2
         async with uow_factory() as uow:
             stored = await uow.scores.latest_exposure(inv.id)
             scoring = await uow.findings.list_scoring(inv.id)
-        assert stored == score
+        assert stored == score  # scale columns, JSONB breakdown and snapshots included
+        assert score is not None
+        assert stored is not None
+        assert score.scale_version is not None
+        assert all(c.snapshot is not None for c in stored.contributions)
+        # dns_records cannot discover emails or breaches: those rules only count by the union
+        assert score.scale_basis is not None
+        assert {"contact.email", "credential.breach"} <= set(
+            score.scale_basis.extra_attainable_rules
+        )
+        assert score.normalized_total is not None
+        assert score.normalized_total <= 100
         assert {s.severity for s in scoring.values()} == {Severity.MEDIUM, Severity.HIGH}
         assert all(s.breakdown is not None for s in scoring.values())
         assert {c.rule_id for c in score.contributions} >= {
@@ -137,6 +154,9 @@ def test_migration_roundtrip_includes_score_contributions() -> None:
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
     command.check(cfg)  # models and migrations agree (no drift)
+    command.downgrade(cfg, "0007")  # ADR-029 columns out and back in (0008 is symmetric)
+    command.upgrade(cfg, "head")
+    command.check(cfg)
     command.downgrade(cfg, "0002")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "base")

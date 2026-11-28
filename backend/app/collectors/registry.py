@@ -27,7 +27,7 @@ import structlog
 from app.collectors.base import Collector, CollectorDependencies, CollectorMetadata
 from app.collectors.errors import CollectorContractError
 from app.core.config import CollectorsConfig
-from app.domain.enums import TargetType
+from app.domain.enums import FindingType, TargetType
 
 logger = structlog.get_logger(__name__)
 
@@ -142,6 +142,11 @@ class CollectorRegistry:
 
     def metadata(self) -> list[CollectorMetadata]:
         return [cls.metadata() for cls in self.classes()]
+
+    def discoverable_types(self) -> dict[str, frozenset[FindingType]]:
+        """Name -> the types each collector can discover (data_types - echo_types, ADR-029 (3)).
+        The Exposure Score uses it to know which rules an investigation could reach."""
+        return {meta.name: meta.discoverable_types for meta in self.metadata()}
 
     def for_target_type(self, target_type: TargetType) -> list[type[Collector]]:
         return [c for c in self.classes() if target_type in c.supported_targets]

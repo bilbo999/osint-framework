@@ -293,3 +293,49 @@ async def test_seed_pivot_without_seeds_and_organizations(
     assert finding.type is FindingType.DOMAIN
     assert finding.relation_hint is not None
     assert finding.relation_hint.subject_value == "Example Org"
+
+
+# ------------------------------------------------------------- echo types (ADR-029 (3))
+async def test_every_declared_echo_is_marked_as_the_users_own_input(
+    config_for: Config, make_target: MakeTarget
+) -> None:
+    """A type declared in `echo_types` must never reach the score: every finding of that type the
+    collector emits restates the input (`origin == user_seed`)."""
+    seeds = TargetSeeds(
+        first_name="Alex",
+        last_name="Example",
+        usernames=["alex"],
+        emails=["alex@example.org"],
+        phones=["+1 555 0100 123"],
+        related_domains=["example.com"],
+    )
+    cases: list[tuple[Collector, list[tuple[TargetType, str, TargetSeeds | None]]]] = [
+        (
+            build(SeedPivotCollector, config_for("seed_pivot")),
+            [(TargetType.PERSON, "Alex Example", seeds), (TargetType.ORGANIZATION, "Ex", seeds)],
+        ),
+        (
+            build(PhoneBasicsCollector, config_for("phone_basics")),
+            [(TargetType.PHONE, "+1 555 0100 123", None), (TargetType.PHONE, "+1 555 01", None)],
+        ),
+        (
+            build(
+                UrlAnalysisCollector,
+                config_for("url_analysis"),
+                dns_resolver=FakeResolver({("www.example.com", "A"): ["192.0.2.7"]}),
+            ),
+            [
+                (TargetType.URL, "http://192.0.2.9/", None),
+                (TargetType.URL, "https://www.example.com/", None),
+            ],
+        ),
+    ]
+    for collector, targets in cases:
+        echoes = collector.metadata().echo_types
+        for target_type, value, target_seeds in targets:
+            target = make_target(target_type, value, target_seeds)
+            for finding in collector.validate_output(target, await collector.collect(target)):
+                if finding.type in echoes:
+                    assert finding.is_user_seed, (collector.name, finding.type)
+    # url_analysis declares none: the IPs of a host name are resolved, i.e. discovered.
+    assert UrlAnalysisCollector.metadata().echo_types == frozenset()

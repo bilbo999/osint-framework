@@ -133,7 +133,14 @@ def get_services(request: Request) -> Services:
             analysis=AnalysisPipeline(
                 CorrelationService(uow_factory, config.settings.entity_resolution, clock),
                 ConfidenceService(uow_factory, config.scoring, clock),
-                ExposureService(uow_factory, config.scoring, config.scoring_hash, clock),
+                ExposureService(
+                    uow_factory,
+                    config.scoring,
+                    config.scoring_hash,
+                    clock,
+                    discoverable=registry.discoverable_types(),
+                ),
+                clock,
             ),
         ),
         exports=ExportService(uow_factory, config.settings.reports, clock),

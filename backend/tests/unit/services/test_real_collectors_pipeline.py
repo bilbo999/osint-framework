@@ -32,6 +32,7 @@ from app.collectors.resilience import (
 from app.core.config import AppConfig
 from app.db.uow import UnitOfWork
 from app.domain import Finding, FindingType, InvestigationStatus, TargetType
+from app.domain.enums import CoverageStatus
 from app.domain.score import ExposureScore
 from app.schemas.investigation import TargetCreate
 from app.scoring.confidence import ConfidenceService
@@ -121,7 +122,11 @@ async def real(
             ),
             confidence=ConfidenceService(uow_factory, app_config.scoring, clock=lambda: FIXED_NOW),
             exposure=ExposureService(
-                uow_factory, app_config.scoring, app_config.scoring_hash, lambda: FIXED_NOW
+                uow_factory,
+                app_config.scoring,
+                app_config.scoring_hash,
+                lambda: FIXED_NOW,
+                discoverable=registry.discoverable_types(),
             ),
         )
         yield Real(uow_factory, investigation_service, orchestrator, resolver)
@@ -186,16 +191,29 @@ async def test_rescanning_with_real_collectors_does_not_change_the_score(real: R
     inv = await real.investigate(TargetType.DOMAIN, "example.com")
 
     totals: list[float] = []
+    normalized: list[float | None] = []
+    versions: set[str | None] = set()
     counts: list[int] = []
     for _ in range(3):
         await real.orchestrator.run(inv)
         score = await real.score(inv)
         totals.append(score.total)
+        normalized.append(score.normalized_total)
+        versions.add(score.scale_version)
         counts.append(len(score.contributions))
+        # with real collectors validate_output keeps every finding within its declared types,
+        # so the union rule never kicks in (if it did, a collector would be missing from the
+        # registry: ADR-029 (5))
+        assert score.scale_basis is not None
+        assert score.scale_basis.extra_attainable_rules == []
 
     assert totals[0] > 0
     assert totals[1] == pytest.approx(totals[0])
     assert totals[2] == pytest.approx(totals[0])
+    assert normalized[0] is not None
+    assert normalized[1] == pytest.approx(normalized[0])
+    assert normalized[2] == pytest.approx(normalized[0])
+    assert len(versions) == 1
     assert counts[0] == counts[1] == counts[2]
 
 
@@ -213,3 +231,6 @@ async def test_a_phone_number_the_user_typed_is_not_discovered_exposure(real: Re
     contact = next(c for c in score.categories if c.name == "contact")
     assert contact.score == 0.0
     assert score.total == 0.0
+    # ADR-029: an echo cannot measure the contact category: it is not evaluated, not a 0
+    assert contact.coverage_status is CoverageStatus.NOT_EVALUATED
+    assert contact.normalized is None

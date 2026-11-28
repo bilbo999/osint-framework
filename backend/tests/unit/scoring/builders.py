@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections.abc import Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -14,10 +15,40 @@ from app.domain import Finding, FindingType, ProvenanceKind, RelationType
 from app.domain.entity import MATCH_SCORE_KEY
 from app.domain.finding import USER_SEED_ORIGIN
 from app.domain.records import Relationship
+from app.domain.score import ExposureScore
+from app.scoring.exposure import Capabilities, ExposureCalculator
 from tests.conftest import FIXED_NOW
 from tests.unit.analyzers.builders import finding
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
+
+#: Everything measurable: one collector that can discover every type, and the correlation ran.
+#: The raw Phase 7 tests use it, so attainable == total_max and nothing else changes for them.
+EVERYTHING = Capabilities(active={"everything": frozenset(FindingType)}, correlation_active=True)
+
+
+def score_of(
+    calculator: ExposureCalculator,
+    investigation_id: UUID,
+    findings: Sequence[Finding],
+    relationships: Sequence[Relationship] = (),
+    *,
+    scoring_hash: str = "a" * 64,
+    now: datetime = FIXED_NOW,
+    capabilities: Capabilities = EVERYTHING,
+) -> ExposureScore:
+    """`compute` for tests where something IS attainable (fails loudly otherwise)."""
+    score = calculator.compute(
+        investigation_id,
+        findings,
+        relationships,
+        scoring_hash,
+        now,
+        capabilities=capabilities,
+        reference_at=now,
+    )
+    assert score is not None, "nothing attainable"
+    return score
 
 
 def golden_config() -> ScoringConfig:

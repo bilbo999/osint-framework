@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.db.types import JSONType, UTCDateTime, enum_column
+from app.db.types import JSONType, NullableJSONType, UTCDateTime, enum_column
 from app.domain.enums import ProvenanceKind
 
 
@@ -26,10 +26,26 @@ class ScoreRow(Base):
     breakdown: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
     config_sha256: Mapped[str | None] = mapped_column(sa.String(64))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    # ADR-029 (11): NULL in every score stored before the normalized scale (never backfilled).
+    normalized_total: Mapped[float | None] = mapped_column(sa.Float)
+    attainable_max: Mapped[float | None] = mapped_column(sa.Float)
+    coverage: Mapped[float | None] = mapped_column(sa.Float)
+    scale_version: Mapped[str | None] = mapped_column(sa.String(64))
+    reference_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     __table_args__ = (
         sa.CheckConstraint("exposure >= 0 AND exposure <= 100", name="exposure_range"),
         sa.CheckConstraint("confidence >= 0 AND confidence <= 1", name="confidence_range"),
+        sa.CheckConstraint(
+            "normalized_total IS NULL OR (normalized_total >= 0 AND normalized_total <= 100)",
+            name="normalized_total_range",
+        ),
+        sa.CheckConstraint(
+            "coverage IS NULL OR (coverage >= 0 AND coverage <= 1)", name="coverage_range"
+        ),
+        sa.CheckConstraint(
+            "attainable_max IS NULL OR attainable_max >= 0", name="attainable_max_non_negative"
+        ),
     )
 
 
@@ -57,6 +73,8 @@ class ScoreContributionRow(Base):
     explanation: Mapped[str] = mapped_column(sa.Text)
     #: Snapshot of the provenance behind the points: the finding may be retracted later.
     provenance_kind: Mapped[ProvenanceKind] = mapped_column(enum_column(ProvenanceKind))
+    #: ADR-029 (9): confidence, breakdown, multiplier and subject when computed (NULL before).
+    snapshot: Mapped[dict[str, Any] | None] = mapped_column(NullableJSONType)
 
     __table_args__ = (
         sa.CheckConstraint("points >= 0", name="points_non_negative"),

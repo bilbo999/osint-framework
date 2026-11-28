@@ -174,7 +174,9 @@ class ConfidenceSummary:
 class ConfidenceRunner(Protocol):
     """What the orchestrator needs from the confidence step."""
 
-    async def run(self, investigation_id: UUID) -> ConfidenceSummary: ...
+    async def run(
+        self, investigation_id: UUID, reference_at: datetime | None = None
+    ) -> ConfidenceSummary: ...
 
 
 class ConfidenceService:
@@ -190,10 +192,14 @@ class ConfidenceService:
         self._uow_factory = uow_factory
         self._cfg = cfg
         self._clock = clock
-        self._calculator = ConfidenceCalculator(cfg.confidence, clock)
 
-    async def run(self, investigation_id: UUID) -> ConfidenceSummary:
-        now = self._clock()
+    async def run(
+        self, investigation_id: UUID, reference_at: datetime | None = None
+    ) -> ConfidenceSummary:
+        """`reference_at`: the instant freshness is measured at, shared with the Exposure Score
+        (ADR-029 (8)). None = this service's clock."""
+        now = reference_at or self._clock()
+        calculator = ConfidenceCalculator(self._cfg.confidence, lambda: now)  # one instant
         async with self._uow_factory() as uow:
             investigation = await uow.investigations.get(investigation_id)
             if investigation is None:
@@ -218,7 +224,7 @@ class ConfidenceService:
             scorings: list[FindingScoring] = []
             confidence_of: dict[UUID, float] = {}
             for finding in findings:
-                breakdown = self._calculator.for_finding(
+                breakdown = calculator.for_finding(
                     finding,
                     kinds.get(finding.evidence_id) if finding.evidence_id else None,
                     self._independent_sources(finding, others.get(str(finding.id), []), by_id),
@@ -239,7 +245,7 @@ class ConfidenceService:
             changed_relationships = 0
             for rel in relationships:
                 supporting = [by_id[fid] for fid in rel.finding_ids if fid in by_id]
-                breakdown = self._calculator.for_relationship(
+                breakdown = calculator.for_relationship(
                     rel,
                     supporting,
                     {f.id: kinds.get(f.evidence_id) for f in supporting if f.evidence_id},

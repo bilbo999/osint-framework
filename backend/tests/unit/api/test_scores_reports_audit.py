@@ -4,12 +4,22 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
+from app.domain import FindingType
 from app.domain.enums import ProvenanceKind, Role
 from app.domain.records import Report
 from app.domain.score import CategoryScore, Contribution, ExposureScore
 from app.reports.base import ReportFile
+from app.scoring.exposure import ExposureCalculator
+from tests.fixtures.builders import make_source
 from tests.unit.api.conftest import Api
-from tests.unit.api.helpers import API, add_target, new_investigation, scan, scanned_investigation
+from tests.unit.api.helpers import (
+    API,
+    add_target,
+    new_investigation,
+    scan,
+    scanned_investigation,
+)
+from tests.unit.scoring.builders import golden_config, make_finding, score_of
 
 
 # ----------------------------------------------------------------------------------- scores
@@ -125,6 +135,117 @@ async def test_contributions_and_categories_are_labelled(api: Api) -> None:
     one = (await client.get(f"{API}/scores/{case['id']}/categories/correlation")).json()
     assert one["is_synthetic"] is False
     assert one["contributions"][0]["is_inference"] is True
+
+
+async def test_the_score_is_normalized_with_its_coverage_and_scale(api: Api) -> None:
+    """ADR-029: the harness's `echo` collector only emits domains (no rule scores them) and the
+    correlation ran, so only the correlation category could be measured."""
+    client = await api.as_role()
+    case_id = (await scanned_investigation(client))["investigation"]["id"]
+
+    body = (await client.get(f"{API}/scores/{case_id}")).json()
+
+    assert body["is_legacy_scale"] is False
+    assert len(body["scale_version"]) == 64
+    assert body["reference_at"] is not None
+    assert body["attainable_max"] == 5
+    assert body["coverage"] == 0.05
+    assert 0 <= body["normalized_total"] <= 100
+    by_name = {c["name"]: c for c in body["categories"]}
+    assert by_name["correlation"]["coverage_status"] == "complete"
+    assert by_name["correlation"]["normalized"] is not None
+    for name in ("identity", "contact", "credential", "social", "infrastructure", "historical"):
+        assert by_name[name]["coverage_status"] == "not_evaluated"
+        assert by_name[name]["normalized"] is None  # not evaluated is null, never 0
+        assert by_name[name]["attainable_max"] == 0
+    one = (await client.get(f"{API}/scores/{case_id}/categories/contact")).json()
+    assert one["normalized"] is None
+    history = (await client.get(f"{API}/scores/{case_id}/history")).json()["items"]
+    assert history[0]["scale_version"] == body["scale_version"]
+    assert history[0]["normalized_total"] == body["normalized_total"]
+    assert history[0]["coverage"] == body["coverage"]
+
+
+async def test_a_score_from_before_the_normalized_scale_is_marked_legacy(api: Api) -> None:
+    client = await api.as_role()
+    case = await new_investigation(client)
+    legacy = ExposureScore(  # what a score stored before migration 0008 reads as
+        investigation_id=UUID(case["id"]),
+        total=7.5,
+        total_max=100,
+        categories=[
+            CategoryScore(
+                name="social",
+                label="Social",
+                max_points=15,
+                raw_points=7.5,
+                score=7.5,
+                capped=False,
+                contributions=[
+                    Contribution(
+                        category="social",
+                        rule_id="social.account",
+                        points=7.5,
+                        explanation="x",
+                        provenance_kind=ProvenanceKind.OBSERVED,
+                    )
+                ],
+            )
+        ],
+        scoring_hash="a" * 64,
+        scoring_version=1,
+        computed_at=api.clock(),
+        is_synthetic=False,
+    )
+    async with api.uow_factory() as uow:
+        await uow.scores.add_exposure(legacy)
+        await uow.commit()
+
+    body = (await client.get(f"{API}/scores/{case['id']}")).json()
+    (history,) = (await client.get(f"{API}/scores/{case['id']}/history")).json()["items"]
+
+    assert body["is_legacy_scale"] is True
+    assert body["total"] == 7.5  # only the raw total exists on the old scale
+    for key in ("normalized_total", "attainable_max", "coverage", "scale_version", "reference_at"):
+        assert body[key] is None
+    (social,) = body["categories"]
+    assert (social["coverage_status"], social["normalized"], social["coverage"]) == (None,) * 3
+    assert social["contributions"][0]["confidence"] is None  # no snapshot before ADR-029
+    assert (history["normalized_total"], history["scale_version"]) == (None, None)
+
+
+async def test_contributions_carry_the_confidence_they_were_computed_with(api: Api) -> None:
+    client = await api.as_role()
+    case = await new_investigation(client)
+    inv = UUID(case["id"])
+    account = make_finding(inv, FindingType.ACCOUNT_PRESENCE, "github:jroe", confidence=0.8)
+    async with api.uow_factory() as uow:
+        await uow.sources.upsert_many([make_source("dns")])
+        assert account.evidence is not None
+        await uow.evidence.add(account.evidence)
+        await uow.findings.add_many([account])
+        await uow.scores.add_exposure(
+            score_of(ExposureCalculator(golden_config().exposure), inv, [account])
+        )
+        await uow.commit()
+
+    body = (await client.get(f"{API}/scores/{case['id']}")).json()
+
+    social = next(c for c in body["categories"] if c["name"] == "social")
+    (contribution,) = social["contributions"]
+    assert contribution["finding_id"] == str(account.id)
+    assert contribution["confidence"] == 0.8
+
+
+async def test_the_openapi_explains_raw_normalized_and_not_evaluated(api: Api) -> None:
+    client = await api.as_role()
+    schemas = (await client.get(f"{API}/openapi.json")).json()["components"]["schemas"]
+    exposure = schemas["ExposureScoreRead"]["properties"]
+    category = schemas["CategoryScoreRead"]["properties"]
+    assert "Raw" in exposure["total"]["description"]
+    assert "coverage" in exposure["normalized_total"]["description"]
+    assert "same one are comparable" in exposure["scale_version"]["description"]
+    assert "not evaluated is not 0" in category["normalized"]["description"]
 
 
 # ---------------------------------------------------------------------------------- reports

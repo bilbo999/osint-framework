@@ -133,3 +133,34 @@ def test_build_enabled_only_and_deps_factory(app_config: AppConfig) -> None:
     assert seen == ["echo"]
     with pytest.raises(KeyError, match="unknown collectors"):
         registry.build_enabled(app_config.collectors, only=["ghost"])
+
+
+# --------------------------------------------------------- discoverable types (ADR-029 (3))
+#: Snapshot on purpose: adding or changing a built-in collector must update this table, because
+#: it changes which exposure rules an investigation can reach (and therefore every scale_version).
+BUILTIN_DISCOVERABLE: dict[str, set[str]] = {
+    "crtsh": {"certificate", "subdomain"},
+    "cymru_asn": {"autonomous_system"},
+    "dns_records": {"domain", "ip_address", "mx_record", "ns_record", "subdomain", "txt_record"},
+    "email_basics": {"domain", "email_validation", "mx_record"},
+    "geoip_maxmind": {"geolocation"},
+    "gravatar": {"gravatar_profile"},
+    "hibp_breaches": {"breach_exposure"},
+    "http_technologies": {"technology"},
+    "mail_security": {"dmarc_policy", "spf_policy"},
+    "phone_basics": {"phone_metadata"},
+    "rdap_domain": {"domain_registration", "ns_record", "organization"},
+    "rdap_ip": {"geolocation", "network_registration", "organization"},
+    "reverse_dns": {"domain", "reverse_dns"},
+    "seed_pivot": set(),
+    "tls_certificate": {"certificate"},
+    "url_analysis": {"domain", "ip_address", "subdomain", "tld", "url"},
+    "username_github": {"account_presence"},
+    "username_gitlab": {"account_presence"},
+}
+
+
+def test_discoverable_types_of_the_builtin_collectors(app_config: AppConfig) -> None:
+    registry = create_registry(app_config.collectors, REPO_ROOT)
+    got = {name: {t.value for t in types} for name, types in registry.discoverable_types().items()}
+    assert got == BUILTIN_DISCOVERABLE

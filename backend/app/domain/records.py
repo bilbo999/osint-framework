@@ -21,6 +21,10 @@ from app.domain.enums import (
 )
 from app.domain.source import Slug
 
+#: Audit action of a finished correlation run. Defined here (not in app.services.correlation,
+#: which re-exports it) because the Exposure Score reads it to know whether the correlation ran.
+CORRELATION_RUN_ACTION = "correlation.run"
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -96,6 +100,12 @@ class Score(_Record):
     breakdown: dict[str, JsonValue] = Field(default_factory=dict)
     config_sha256: str | None = None
     created_at: AwareDatetime = Field(default_factory=_now)
+    # ADR-029: None in scores stored before the normalized scale (and in plain Scores).
+    normalized_total: float | None = Field(default=None, ge=0.0, le=100.0)
+    attainable_max: float | None = Field(default=None, ge=0.0)
+    coverage: float | None = Field(default=None, ge=0.0, le=1.0)
+    scale_version: Annotated[str, StringConstraints(max_length=64)] | None = None
+    reference_at: AwareDatetime | None = None
 
 
 class Report(_Record):

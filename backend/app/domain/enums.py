@@ -146,6 +146,15 @@ class Severity(StrEnum):
     CRITICAL = "critical"
 
 
+class CoverageStatus(StrEnum):
+    """How much of an Exposure category the collectors that succeeded could measure (ADR-029 (6)).
+    NOT_EVALUATED is not 0: nothing could be looked at, so there is no score to show."""
+
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    NOT_EVALUATED = "not_evaluated"
+
+
 class Role(StrEnum):
     """Authorization role (ADR-005): viewer reads, analyst works on its own investigations."""
 

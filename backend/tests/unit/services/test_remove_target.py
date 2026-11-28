@@ -84,6 +84,7 @@ async def case(
         app_config.scoring,
         app_config.scoring_hash,
         lambda: FIXED_NOW + timedelta(seconds=next(ticks)),  # each score is "later" than the last
+        discoverable=registry.discoverable_types(),
     )
     analysis = AnalysisPipeline(correlation, confidence, exposure)
     service = InvestigationService(uow_factory, clock=lambda: FIXED_NOW, analysis=analysis)

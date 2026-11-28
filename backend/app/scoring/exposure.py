@@ -3,7 +3,13 @@
     contribution   = rule.points * confidence * provenance_multiplier
     rule result    = its `max_occurrences` best contributions, ONE per exposure (see below)
     category score = min(max_points, Σ rule results)
-    total          = Σ category scores
+    total          = Σ category scores                      (raw: keeps its Phase 7 meaning)
+    normalized     = total / attainable_max * 100            (ADR-029, see app.scoring.attainable)
+
+The normalized score is what is presented: it is measured against what the collectors that
+succeeded in THIS investigation could reach, and always comes with its coverage and its
+`scale_version`. A category nothing could reach is "not evaluated" (normalized None), never 0; with
+nothing attainable at all there is no score.
 
 `ExposureCalculator` is pure and takes everything from config/scoring.yaml; the output lists every
 contribution (finding or relationship) so the UI can show exactly what makes up each number.
@@ -27,19 +33,49 @@ from typing import Protocol
 from uuid import UUID
 
 import structlog
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from app.core.config import ExposureCategory, ExposureConfig, ExposureRule, ScoringConfig
 from app.db.uow import UnitOfWork
-from app.domain.enums import InvestigationStatus
+from app.domain.enums import FindingType, InvestigationStatus
 from app.domain.errors import InvestigationClosedError, InvestigationNotFoundError
 from app.domain.finding import Finding
-from app.domain.records import AuditEvent, Relationship
-from app.domain.score import CategoryScore, Contribution, ExposureScore
+from app.domain.records import CORRELATION_RUN_ACTION, AuditEvent, Relationship
+from app.domain.score import (
+    CategoryScore,
+    ConfidenceBreakdown,
+    Contribution,
+    ContributionSnapshot,
+    ExposureScore,
+    RuleCoverage,
+    ScaleBasis,
+)
+from app.scoring.attainable import AttainableResult, Capabilities, attainable
+from app.scoring.confidence import CONFIDENCE_FACTORS_KEY
+from app.scoring.scale import (
+    canonical_exposure_params,
+    canonical_scoring_params,
+    scale_version,
+    sorted_types,
+)
 
 log = structlog.get_logger(__name__)
 
 EXPOSURE_RUN_ACTION = "exposure.run"
+#: Version of the scoring CODE (not a weight): 1 = raw Phase 7 formula, 2 = normalized by the
+#: attainable maximum (ADR-029). Part of every scale_version.
+FORMULA_VERSION = 2
+
+__all__ = [
+    "EXPOSURE_RUN_ACTION",
+    "FORMULA_VERSION",
+    "Capabilities",
+    "ExposureCalculator",
+    "ExposureRunner",
+    "ExposureService",
+    "json_equal",
+    "metadata_matches",
+]
 
 
 def _utc_now() -> datetime:
@@ -86,6 +122,24 @@ def _exposure_key(finding: Finding) -> tuple[object, ...]:
     return (finding.type, finding.normalized_value, subject)
 
 
+def _subject_of(finding: Finding) -> str | None:
+    """Readable form of the subject in `_exposure_key` (stored in the snapshot)."""
+    hint = finding.relation_hint
+    if hint is not None:
+        return f"{hint.subject_type.value}:{hint.subject_value}"
+    return f"target:{finding.target_id}" if finding.target_id else None
+
+
+def _relationship_breakdown(rel: Relationship) -> ConfidenceBreakdown | None:
+    raw = rel.metadata.get(CONFIDENCE_FACTORS_KEY)
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return ConfidenceBreakdown.model_validate(raw)
+    except ValidationError:
+        return None  # written by an older version: the snapshot still keeps the confidence
+
+
 def _distinct(ordered: Sequence[_Candidate]) -> list[_Candidate]:
     """Keep the first (best) candidate of each exposure; `ordered` is already best-first."""
     seen: set[tuple[object, ...]] = set()
@@ -98,9 +152,24 @@ def _distinct(ordered: Sequence[_Candidate]) -> list[_Candidate]:
 
 
 class ExposureCalculator:
-    def __init__(self, cfg: ExposureConfig, scoring_version: int = 1) -> None:
+    """Pure Exposure Score calculation.
+
+    `scale_params` are the canonical scoring parameters that enter `scale_version`
+    (`canonical_scoring_params` of the whole ScoringConfig, as the service passes them). Built
+    from an `ExposureConfig` alone (tests), only the exposure section is hashed."""
+
+    def __init__(
+        self,
+        cfg: ExposureConfig,
+        scoring_version: int = 1,
+        *,
+        scale_params: JsonValue | None = None,
+    ) -> None:
         self._cfg = cfg
         self._version = scoring_version
+        self._scale_params: JsonValue = (
+            scale_params if scale_params is not None else canonical_exposure_params(cfg)
+        )
 
     def compute(
         self,
@@ -109,22 +178,41 @@ class ExposureCalculator:
         relationships: Sequence[Relationship],
         scoring_hash: str,
         now: datetime,
-    ) -> ExposureScore:
+        *,
+        capabilities: Capabilities,
+        reference_at: datetime,
+        breakdowns: Mapping[UUID, ConfidenceBreakdown] | None = None,
+    ) -> ExposureScore | None:
+        """The score, or None when nothing at all was attainable (ADR-029 (7)).
+
+        1. contributions (as in Phase 7); 2. reach, with the union of the rules that scored;
+        3. normalization; 4. a snapshot in every contribution (`breakdowns`: the stored
+        confidence breakdown of each finding, when known)."""
         by_id = {f.id: f for f in findings}
         scorable = [f for f in findings if not f.is_user_seed]
         eligible_relationships = [r for r in relationships if not self._only_seeds(r, by_id)]
         synthetic_ids = frozenset(f.id for f in findings if f.is_synthetic)
+        known = breakdowns or {}
 
-        categories: list[CategoryScore] = []
+        raw_categories: list[CategoryScore] = []
         used: dict[str, float] = {}  # id -> confidence, each finding/relationship counted once
         for name, category in self._cfg.categories.items():
             score, candidates = self._category(
-                name, category, scorable, eligible_relationships, synthetic_ids
+                name, category, scorable, eligible_relationships, synthetic_ids, known
             )
-            categories.append(score)
+            raw_categories.append(score)
             used.update({c.key: c.confidence for c in candidates})
 
+        scored_rules = {c.rule_id for cat in raw_categories for c in cat.contributions}
+        reach = attainable(self._cfg, capabilities, scored_rules)
+        if reach.total == 0:
+            return None
+        attainable_max = float(reach.total)
+        categories = [self._normalize(c, reach) for c in raw_categories]
         total = min(self._cfg.total_max, math.fsum(c.score for c in categories))
+        # Only float rounding could take it over 100: every rule that scored is attainable.
+        normalized_total = min(100.0, total / attainable_max * 100.0)
+        active = {name: sorted_types(types) for name, types in sorted(capabilities.active.items())}
         return ExposureScore(
             investigation_id=investigation_id,
             total=total,
@@ -135,6 +223,44 @@ class ExposureCalculator:
             computed_at=now,
             is_synthetic=any(f.is_synthetic for f in findings),
             confidence=math.fsum(used.values()) / len(used) if used else 0.0,
+            normalized_total=normalized_total,
+            attainable_max=attainable_max,
+            coverage=float(reach.coverage),
+            scale_version=scale_version(
+                self._scale_params,
+                active,
+                capabilities.correlation_active,
+                reach.extra_rules,
+                FORMULA_VERSION,
+            ),
+            reference_at=reference_at,
+            scale_basis=ScaleBasis(
+                formula_version=FORMULA_VERSION,
+                active_collectors=active,
+                correlation_active=capabilities.correlation_active,
+                extra_attainable_rules=list(reach.extra_rules),
+            ),
+        )
+
+    @staticmethod
+    def _normalize(category: CategoryScore, reach: AttainableResult) -> CategoryScore:
+        r = reach.categories[category.name]
+        reachable = float(r.attainable)
+        return category.model_copy(
+            update={
+                "attainable_max": reachable,
+                "coverage": float(r.coverage),
+                "coverage_status": r.status,
+                "normalized": min(1.0, category.score / reachable) if r.attainable else None,
+                "rules": [
+                    RuleCoverage(
+                        rule_id=rule.rule_id,
+                        attainable=rule.attainable,
+                        rule_max=float(rule.rule_max),
+                    )
+                    for rule in r.rules
+                ],
+            }
         )
 
     @staticmethod
@@ -151,13 +277,14 @@ class ExposureCalculator:
         findings: Sequence[Finding],
         relationships: Sequence[Relationship],
         synthetic_ids: frozenset[UUID],
+        breakdowns: Mapping[UUID, ConfidenceBreakdown],
     ) -> tuple[CategoryScore, list[_Candidate]]:
         chosen: list[_Candidate] = []
         for rule in category.rules:
             candidates = (
                 self._relationship_candidates(name, rule, relationships, synthetic_ids)
                 if rule.kind == "relationship"
-                else self._finding_candidates(name, rule, findings)
+                else self._finding_candidates(name, rule, findings, breakdowns)
             )
             # Best first; the id breaks ties so the outcome never depends on input order.
             candidates.sort(key=lambda c: (-c.contribution.points, c.key))
@@ -178,7 +305,11 @@ class ExposureCalculator:
         )
 
     def _finding_candidates(
-        self, category: str, rule: ExposureRule, findings: Sequence[Finding]
+        self,
+        category: str,
+        rule: ExposureRule,
+        findings: Sequence[Finding],
+        breakdowns: Mapping[UUID, ConfidenceBreakdown],
     ) -> list[_Candidate]:
         wanted = set(rule.finding_types)
         collectors = set(rule.collectors)
@@ -208,6 +339,15 @@ class ExposureCalculator:
                             finding.provenance_kind.value,
                             multiplier,
                             points,
+                        ),
+                        snapshot=ContributionSnapshot(
+                            confidence=finding.confidence,
+                            breakdown=breakdowns.get(finding.id),
+                            multiplier=multiplier,
+                            subject_kind="finding",
+                            subject_type=finding.type.value,
+                            normalized_value=finding.normalized_value,
+                            subject=_subject_of(finding),
                         ),
                     ),
                     finding.confidence,
@@ -252,6 +392,14 @@ class ExposureCalculator:
                             multiplier,
                             points,
                         ),
+                        snapshot=ContributionSnapshot(
+                            confidence=rel.confidence,
+                            breakdown=_relationship_breakdown(rel),
+                            multiplier=multiplier,
+                            subject_kind="relationship",
+                            subject_type=rel.type.value,
+                            subject=f"{rel.source_entity_id} -> {rel.target_entity_id}",
+                        ),
                     ),
                     rel.confidence,
                     str(rel.id),
@@ -281,12 +429,18 @@ class ExposureCalculator:
 class ExposureRunner(Protocol):
     """What the orchestrator needs from the exposure step."""
 
-    async def run(self, investigation_id: UUID) -> ExposureScore: ...
+    async def run(
+        self, investigation_id: UUID, reference_at: datetime | None = None
+    ) -> ExposureScore | None: ...
 
 
 class ExposureService:
     """Compute and store a new Exposure Score. Run it AFTER the confidence step: the score is
-    built from the stored confidences."""
+    built from the stored confidences.
+
+    `discoverable` maps every registered collector to the types it can discover (built-ins and
+    plugins: `CollectorRegistry.discoverable_types()`). Together with the collector runs and the
+    correlation audit trail of the investigation it says what could be measured (ADR-029 (4))."""
 
     def __init__(
         self,
@@ -294,14 +448,39 @@ class ExposureService:
         cfg: ScoringConfig,
         scoring_hash: str,
         clock: Callable[[], datetime] = _utc_now,
+        *,
+        discoverable: Mapping[str, frozenset[FindingType]],
     ) -> None:
         self._uow_factory = uow_factory
         self._scoring_hash = scoring_hash
         self._clock = clock
-        self._calculator = ExposureCalculator(cfg.exposure, cfg.version)
+        self._discoverable = dict(discoverable)
+        self._calculator = ExposureCalculator(
+            cfg.exposure, cfg.version, scale_params=canonical_scoring_params(cfg)
+        )
 
-    async def run(self, investigation_id: UUID) -> ExposureScore:
+    async def capabilities(self, uow: UnitOfWork, investigation_id: UUID) -> Capabilities:
+        """Collectors with a SUCCESS run (any run, any target: findings add up across runs) and
+        whether the correlation finished at least once. A collector that succeeded but is no
+        longer registered brings no types (a warning; the union rule covers what it scored)."""
+        succeeded = await uow.collector_runs.successful_collectors(investigation_id)
+        if missing := sorted(succeeded - self._discoverable.keys()):
+            log.warning("exposure_unregistered_collectors", collectors=missing)
+        correlation = await uow.audit.latest_by_action(investigation_id, CORRELATION_RUN_ACTION)
+        return Capabilities(
+            active={
+                name: self._discoverable[name] for name in succeeded if name in self._discoverable
+            },
+            correlation_active=correlation is not None,
+        )
+
+    async def run(
+        self, investigation_id: UUID, reference_at: datetime | None = None
+    ) -> ExposureScore | None:
+        """A new score, or None when nothing could be measured (no score is stored then).
+        `reference_at` is the instant the confidence step also used; None = the service clock."""
         now = self._clock()
+        reference = reference_at or now
         async with self._uow_factory() as uow:
             investigation = await uow.investigations.get(investigation_id)
             if investigation is None:
@@ -310,9 +489,22 @@ class ExposureService:
                 raise InvestigationClosedError(investigation_id)
             findings = await uow.findings.list_all(investigation_id)
             relationships = await uow.relationships.list_all(investigation_id)
+            scorings = await uow.findings.list_scoring(investigation_id)
             score = self._calculator.compute(
-                investigation_id, findings, relationships, self._scoring_hash, now
+                investigation_id,
+                findings,
+                relationships,
+                self._scoring_hash,
+                now,
+                capabilities=await self.capabilities(uow, investigation_id),
+                reference_at=reference,
+                breakdowns={
+                    fid: s.breakdown for fid, s in scorings.items() if s.breakdown is not None
+                },
             )
+            if score is None:
+                log.info("exposure_not_attainable")
+                return None
             await uow.scores.add_exposure(score)
             await uow.audit.add(
                 AuditEvent(
@@ -322,6 +514,9 @@ class ExposureService:
                     entity_id=score.id,
                     details={
                         "total": score.total,
+                        "normalized_total": score.normalized_total,
+                        "coverage": score.coverage,
+                        "scale_version": score.scale_version,
                         "contributions": len(score.contributions),
                         "scoring_hash": score.scoring_hash,
                         "scoring_version": score.scoring_version,
@@ -333,6 +528,8 @@ class ExposureService:
         log.info(
             "exposure_finished",
             total=round(score.total, 2),
+            normalized_total=round(score.normalized_total or 0.0, 2),
+            coverage=round(score.coverage or 0.0, 4),
             contributions=len(score.contributions),
             scoring_hash=score.scoring_hash[:12],
         )

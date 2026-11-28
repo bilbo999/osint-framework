@@ -22,7 +22,6 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
-    NonNegativeFloat,
     PositiveFloat,
     PositiveInt,
     model_validator,
@@ -358,7 +357,9 @@ class ExposureCategory(_Strict):
 class ExposureConfig(_Strict):
     total_max: PositiveFloat
     min_confidence: Unit
-    provenance_multipliers: dict[ProvenanceKind, NonNegativeFloat]
+    #: In [0, 1] (ADR-029): above 1 a rule could exceed points x max_occurrences, its attainable
+    #: maximum, and the normalized score could pass 100.
+    provenance_multipliers: dict[ProvenanceKind, Unit]
     categories: dict[ExposureCategoryName, ExposureCategory]
 
     @model_validator(mode="after")

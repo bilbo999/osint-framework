@@ -51,6 +51,8 @@ class UrlAnalysisCollector(Collector):
             FindingType.IP_ADDRESS,
         }
     )
+    # No `echo_types` (ADR-029 (3), deviation): the IP of a literal-IP URL is an echo, but for a
+    # host name the IPs come from resolving it, which is a discovery; so ip_address counts.
 
     async def collect(self, target: Target) -> list[Finding]:
         raw = target.value

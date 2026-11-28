@@ -41,6 +41,8 @@ class PhoneBasicsCollector(Collector):
     data_types: ClassVar[frozenset[FindingType]] = frozenset(
         {FindingType.PHONE, FindingType.PHONE_METADATA}
     )
+    #: The phone is the target itself in E.164 form; only its metadata is new (ADR-029 (3)).
+    echo_types: ClassVar[frozenset[FindingType]] = frozenset({FindingType.PHONE})
 
     async def collect(self, target: Target) -> list[Finding]:
         raw = target.value

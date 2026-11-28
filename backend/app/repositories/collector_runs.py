@@ -6,6 +6,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
+from app.domain.enums import CollectorRunStatus
 from app.domain.records import CollectorRun
 from app.models import CollectorRunRow
 from app.repositories.base import BaseRepository
@@ -24,3 +25,16 @@ class CollectorRunRepository(BaseRepository):
             .order_by(CollectorRunRow.created_at, CollectorRunRow.id)
         )
         return [collector_run_to_domain(r) for r in result]
+
+    async def successful_collectors(self, investigation_id: UUID) -> set[str]:
+        """Collectors with at least one SUCCESS run in the investigation, in any run and for any
+        target (ADR-029 (4)): what the Exposure Score can count as measured."""
+        result = await self._session.scalars(
+            sa.select(CollectorRunRow.collector)
+            .where(
+                CollectorRunRow.investigation_id == investigation_id,
+                CollectorRunRow.status == CollectorRunStatus.SUCCESS,
+            )
+            .distinct()
+        )
+        return set(result)

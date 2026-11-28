@@ -23,7 +23,13 @@ from app.domain.records import (
     Report,
     Score,
 )
-from app.domain.score import CategoryScore, Contribution, ExposureScore
+from app.domain.score import (
+    CategoryScore,
+    Contribution,
+    ContributionSnapshot,
+    ExposureScore,
+    ScaleBasis,
+)
 from app.domain.source import Source
 from app.domain.target import Target, TargetSeeds
 from app.models import (
@@ -340,6 +346,11 @@ def score_to_row(score: Score) -> ScoreRow:
         breakdown=dict(score.breakdown),
         config_sha256=score.config_sha256,
         created_at=score.created_at,
+        normalized_total=score.normalized_total,
+        attainable_max=score.attainable_max,
+        coverage=score.coverage,
+        scale_version=score.scale_version,
+        reference_at=score.reference_at,
     )
 
 
@@ -352,11 +363,20 @@ def score_to_domain(row: ScoreRow) -> Score:
         breakdown=row.breakdown,
         config_sha256=row.config_sha256,
         created_at=row.created_at,
+        normalized_total=row.normalized_total,
+        attainable_max=row.attainable_max,
+        coverage=row.coverage,
+        scale_version=row.scale_version,
+        reference_at=row.reference_at,
     )
 
 
 def exposure_to_rows(score: ExposureScore) -> tuple[ScoreRow, list[ScoreContributionRow]]:
-    """A `scores` row (totals + per-category summary) and one row per contribution."""
+    """A `scores` row (totals + per-category summary) and one row per contribution.
+
+    ADR-029 (9): per category the breakdown also keeps attainable_max, coverage, coverage_status,
+    normalized and, per rule, attainable and rule_max; at the top, the scale basis
+    (active_collectors, correlation_active, extra_attainable_rules, formula_version)."""
     breakdown: dict[str, Any] = {
         "total_max": score.total_max,
         "scoring_version": score.scoring_version,
@@ -365,6 +385,8 @@ def exposure_to_rows(score: ExposureScore) -> tuple[ScoreRow, list[ScoreContribu
             c.model_dump(mode="json", exclude={"contributions"}) for c in score.categories
         ],
     }
+    if score.scale_basis is not None:
+        breakdown.update(score.scale_basis.model_dump(mode="json"))
     row = ScoreRow(
         id=score.id,
         investigation_id=score.investigation_id,
@@ -373,6 +395,11 @@ def exposure_to_rows(score: ExposureScore) -> tuple[ScoreRow, list[ScoreContribu
         breakdown=breakdown,
         config_sha256=score.scoring_hash,
         created_at=score.computed_at,
+        normalized_total=score.normalized_total,
+        attainable_max=score.attainable_max,
+        coverage=score.coverage,
+        scale_version=score.scale_version,
+        reference_at=score.reference_at,
     )
     contributions = [
         ScoreContributionRow(
@@ -386,6 +413,7 @@ def exposure_to_rows(score: ExposureScore) -> tuple[ScoreRow, list[ScoreContribu
             points=c.points,
             explanation=c.explanation,
             provenance_kind=c.provenance_kind,
+            snapshot=c.snapshot.model_dump(mode="json") if c.snapshot else None,
         )
         for position, c in enumerate(score.contributions)
     ]
@@ -404,9 +432,14 @@ def exposure_to_domain(row: ScoreRow, contributions: list[ScoreContributionRow])
                 points=c.points,
                 explanation=c.explanation,
                 provenance_kind=c.provenance_kind,
+                snapshot=ContributionSnapshot.model_validate(c.snapshot) if c.snapshot else None,
             )
         )
     breakdown = row.breakdown
+    # A score stored before ADR-029 has no scale: its categories lack the coverage keys and are
+    # read with them as None (legacy). The scale basis keys sit at the top of the breakdown.
+    legacy = row.scale_version is None
+    basis_keys = ScaleBasis.model_fields.keys()
     categories = [
         # Scores stored before categories carried the flag inherit the score's (conservative).
         CategoryScore(
@@ -415,6 +448,11 @@ def exposure_to_domain(row: ScoreRow, contributions: list[ScoreContributionRow])
         )
         for item in breakdown["categories"]
     ]
+    scale_basis = (
+        None
+        if legacy
+        else ScaleBasis.model_validate({k: breakdown[k] for k in basis_keys if k in breakdown})
+    )
     return ExposureScore(
         id=row.id,
         investigation_id=row.investigation_id,
@@ -426,6 +464,12 @@ def exposure_to_domain(row: ScoreRow, contributions: list[ScoreContributionRow])
         computed_at=row.created_at,
         is_synthetic=breakdown["is_synthetic"],
         confidence=row.confidence,
+        normalized_total=row.normalized_total,
+        attainable_max=row.attainable_max,
+        coverage=row.coverage,
+        scale_version=row.scale_version,
+        reference_at=row.reference_at,
+        scale_basis=scale_basis,
     )
 
 

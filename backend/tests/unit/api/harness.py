@@ -130,7 +130,13 @@ def build_api(
         clock=clock,
         correlation=CorrelationService(uow_factory, config.settings.entity_resolution),
         confidence=ConfidenceService(uow_factory, config.scoring, clock),
-        exposure=ExposureService(uow_factory, config.scoring, config.scoring_hash, clock),
+        exposure=ExposureService(
+            uow_factory,
+            config.scoring,
+            config.scoring_hash,
+            clock,
+            discoverable=registry.discoverable_types(),
+        ),
     )
     application = create_app(config)
     graph = InMemoryGraphStore()

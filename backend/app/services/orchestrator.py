@@ -292,9 +292,10 @@ class InvestigationOrchestrator:
             return
         if not any(o.status is CollectorRunStatus.SUCCESS for o in state.outcomes):
             return
+        reference_at = self._clock()  # ONE instant for freshness and the score (ADR-029 (8))
         try:
             if self._confidence is not None:
-                await self._confidence.run(state.investigation_id)
+                await self._confidence.run(state.investigation_id, reference_at)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -302,7 +303,7 @@ class InvestigationOrchestrator:
             return
         try:
             if self._exposure is not None:
-                await self._exposure.run(state.investigation_id)
+                await self._exposure.run(state.investigation_id, reference_at)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
